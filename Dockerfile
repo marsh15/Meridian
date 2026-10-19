@@ -34,7 +34,11 @@ FROM node:22-bookworm-slim AS api-deps
 # pinned like every other tool in this file: release-phase migrations must
 # not depend on whenever the image was last built
 COPY --from=ghcr.io/astral-sh/uv:0.12.19 /uv /uvx /usr/local/bin/
-ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python \
+    UV_COMPILE_BYTECODE=1
+# bytecode is compiled here, at build time: without it every cold start
+# compiled ~2,000 dependency modules before uvicorn could bind, minutes on
+# a 0.1-CPU free-tier box
 RUN uv python install 3.13
 WORKDIR /srv/api
 COPY services/api/pyproject.toml services/api/uv.lock ./
@@ -49,6 +53,9 @@ COPY --from=api-deps /srv/api/.venv /srv/api/.venv
 COPY services/api /srv/api
 ENV PATH="/srv/api/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
+# the venv arrives precompiled (UV_COMPILE_BYTECODE above); the app's own
+# modules get the same treatment
+RUN python -m compileall -q /srv/api/app
 
 # standalone preserves the workspace layout (tracing root = repo root):
 # server.js lands at /srv/web/apps/web/server.js with the pnpm store at
@@ -66,9 +73,11 @@ RUN chown -R app:app /srv
 USER app
 
 # goes through the Next server's /api/* rewrite to the API loopback, so it
-# proves both halves are actually serving
-HEALTHCHECK --interval=30s --timeout=3s --start-period=25s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+# proves both halves are actually serving. Same port the entrypoint binds:
+# the platform's PORT when injected (Render: 10000), else 3000. The 10s
+# timeout is for the probe's own node boot, ~5s at 0.1 CPU
+HEALTHCHECK --interval=30s --timeout=10s --start-period=25s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
 EXPOSE 3000
 ENTRYPOINT ["/srv/entrypoint.sh"]
