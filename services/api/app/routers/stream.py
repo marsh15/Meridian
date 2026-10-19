@@ -25,7 +25,10 @@ from app.fanout import tick_hub
 router = APIRouter(prefix="/api")
 
 HEADERS = {
-    "Cache-Control": "no-cache",
+    # no-transform: Next's compression (the /api rewrite in the deploy image)
+    # skips responses carrying it; without it a gzip-accepting client (every
+    # browser, Cloudflare's edge) got the stream stuck in the compressor
+    "Cache-Control": "no-cache, no-transform",
     "Connection": "keep-alive",
     "X-Accel-Buffering": "no",
 }
