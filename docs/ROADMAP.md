@@ -80,8 +80,9 @@ system intact; that boundary held.
   actually hurts.
 - Deployment, shipped: a single-machine Fly profile with Next standalone
   + API in one container, release-phase migrations, and SSE verified
-  unbuffered through the edge locally ([deploy.md](deploy.md)); the
-  actual deploy awaits `flyctl auth login`.
+  unbuffered through the edge locally ([deploy.md](deploy.md)). The same
+  image runs live on Render's free tier with Postgres on Aiven; the Fly
+  profile itself hasn't been deployed (it awaits `flyctl auth login`).
 
 ## Phase 6: intelligence (shipped 2026-10-01)
 

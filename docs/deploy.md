@@ -40,8 +40,10 @@ always deploy with the code that expects them.
 ```sh
 curl https://<your-app>.fly.dev/api/health            # {"ok":true}
 # SSE: this must print a tick line within a couple of seconds;
-# a blank hang means a proxy between you and the app is buffering
-curl -N https://<your-app>.fly.dev/api/markets/<some-slug>/stream
+# a blank hang means something between you and the app is buffering.
+# Ask for gzip like a browser does: a bare curl skips compression, and
+# compression is exactly what buffered the stream once (no-transform fix)
+curl -N -H 'Accept-Encoding: gzip' https://<your-app>.fly.dev/api/markets/<some-slug>/stream
 ```
 
 `fly.toml` keeps `min_machines_running = 1` and `auto_stop_machines =
@@ -81,7 +83,7 @@ docker run -d --name meridian-verify -p 127.0.0.1:8400:3000 \
   -e DATABASE_URL="postgresql+asyncpg://meridian:meridian@host.docker.internal:5434/meridian" \
   -e REDIS_URL="" meridian-single
 curl -N localhost:8400/api/health                     # {"ok":true}
-curl -N localhost:8400/api/markets/<slug>/stream      # ticks arrive unbuffered
+curl -N -H 'Accept-Encoding: gzip' localhost:8400/api/markets/<slug>/stream  # ticks arrive unbuffered
 docker rm -f meridian-verify
 ```
 
@@ -123,8 +125,10 @@ One-time, in order:
    ```bash
    curl -s https://<app>.onrender.com/api/health        # {"ok":true}
    curl -s https://<app>.onrender.com/api/markets | head -c 200
-   curl -N --max-time 5 https://<app>.onrender.com/api/markets/<slug>/stream
-   # → `event: tick` + a snapshot line arrive unbuffered
+   curl -N --max-time 10 -H 'Accept-Encoding: gzip' https://<app>.onrender.com/api/markets/<slug>/stream
+   # → `event: tick` + a snapshot line arrive unbuffered, uncompressed
+   # (the gzip header is what a browser sends; without it the check
+   # can pass while browsers see a frozen stream)
    ```
 6. Pinger: a free uptime monitor (cron-job.org or UptimeRobot)
    requesting `/api/health` every 10 minutes keeps both the service
