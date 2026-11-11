@@ -6,6 +6,7 @@ transactional-outbox event and fires pg_notify for the SSE stream."""
 import hashlib
 import itertools
 import json
+import logging
 import math
 import random
 import re
@@ -34,6 +35,8 @@ from app.redis import (
     invalidate_markets_cache,
 )
 from app.views import decimal_shares, market_view, select_market
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api")
 
@@ -784,4 +787,7 @@ async def health(session: AsyncSession = Depends(get_session)) -> dict:
         await session.execute(text("SELECT 1"))
         return {"ok": True}
     except Exception as err:
-        raise HTTPException(500, "unhealthy") from err
+        # the class name only (no DSN/credentials) so a wedged database is
+        # diagnosable from a curl; the full traceback goes to the log
+        logger.exception("health check: database unreachable")
+        raise HTTPException(500, f"unhealthy: {type(err).__name__}") from err

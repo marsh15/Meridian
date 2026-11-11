@@ -6,10 +6,11 @@ import { api } from "@/lib/api";
 import { fmtMoney, fmtVol } from "@/lib/format";
 import { useAuth } from "@/auth/AuthContext";
 import { PageHead, Pnl, TableSkeleton } from "@/components/LedgerBits";
+import QueryError from "@/components/QueryError";
 
 export default function LeaderboardPage() {
   const { user } = useAuth();
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["leaderboard"],
     queryFn: () => api.leaderboard(50),
   });
@@ -26,6 +27,8 @@ export default function LeaderboardPage() {
 
       {isLoading ? (
         <TableSkeleton rows={8} cols={5} label="Loading leaderboard" />
+      ) : isError ? (
+        <QueryError what="the leaderboard" onRetry={() => refetch()} />
       ) : rows.length === 0 ? (
         <div className="empty-state">
           <b>No traders on the board yet.</b> Be the first to put points on it.

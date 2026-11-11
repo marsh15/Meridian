@@ -7,6 +7,7 @@ import { fmtVol } from "@/lib/format";
 import { useAuth } from "@/auth/AuthContext";
 import { useMarketsStream, useStreamLive } from "@/hooks/useMarketStream";
 import MarketCard from "@/components/MarketCard";
+import QueryError from "@/components/QueryError";
 import CreateMarketModal from "@/components/CreateMarketModal";
 import type { MarketCardData } from "@meridian/contracts";
 
@@ -32,7 +33,10 @@ export default function Home() {
   const [showCreate, setShowCreate] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
-  const { data, isLoading } = useQuery({ queryKey: ["markets"], queryFn: api.markets });
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ["markets"],
+    queryFn: api.markets,
+  });
   useMarketsStream(true); // live prices on cards + tape
   const streamLive = useStreamLive();
 
@@ -188,6 +192,8 @@ export default function Home() {
 
         {isLoading ? (
           <SkeletonGrid />
+        ) : isError ? (
+          <QueryError what="markets" onRetry={() => refetch()} />
         ) : filtered.length > 0 ? (
           <div className="markets-grid">
             {filtered.map((m, i) => (

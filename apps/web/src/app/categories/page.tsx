@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { fmtVol } from "@/lib/format";
 import MarketCard from "@/components/MarketCard";
 import { GridSkeleton, PageHead } from "@/components/LedgerBits";
+import QueryError from "@/components/QueryError";
 import type { MarketCardData } from "@meridian/contracts";
 
 function catId(name: string): string {
@@ -21,7 +22,10 @@ interface CategoryGroup {
 }
 
 export default function CategoriesPage() {
-  const { data, isLoading } = useQuery({ queryKey: ["markets"], queryFn: api.markets });
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ["markets"],
+    queryFn: api.markets,
+  });
   const markets = data?.markets;
 
   /* heaviest desks first; each shows its three biggest markets */
@@ -64,7 +68,9 @@ export default function CategoriesPage() {
         }
       />
 
-      {isLoading || !groups ? (
+      {isError ? (
+        <QueryError what="markets" onRetry={() => refetch()} />
+      ) : isLoading || !groups ? (
         <GridSkeleton label="Loading categories" />
       ) : groups.length === 0 ? (
         <div className="empty-state">
