@@ -201,7 +201,7 @@ export default function TradePanel({
             <input
               type="number"
               min="0"
-              step="0.01"
+              step="any"
               value={sellShares}
               onChange={(e) => setSellShares(e.target.value === "" ? "" : Number(e.target.value))}
               aria-label="Shares to sell"
@@ -226,8 +226,8 @@ export default function TradePanel({
             })}
             <button
               type="button"
-              className={owned > 0.004 && sellShares === Number(owned.toFixed(2)) ? "active" : ""}
-              onClick={() => setSellShares(Number(owned.toFixed(2)))}
+              className={owned > 0.004 && sellShares === owned ? "active" : ""}
+              onClick={() => setSellShares(owned)}
             >
               All
             </button>

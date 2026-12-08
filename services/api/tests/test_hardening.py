@@ -10,9 +10,10 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from sqlalchemy import text
 
-from app.amm import cost, price_yes, shares_for_dollars
+from app.amm import cost, price_yes, proceeds_for_shares, shares_for_dollars
 from app.db import SessionFactory, engine
 from app.market_lifecycle import close_market
+from app.routers.stream import _market_snapshot
 
 FUTURE = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
 
@@ -198,6 +199,53 @@ async def test_reset_is_rate_limited(client, alice, fake_redis, monkeypatch):
     r = await client.post("/api/account/reset")
     assert r.status_code == 429
     assert r.headers.get("retry-after")
+
+
+async def test_expired_market_reads_closed_without_worker(client, alice):
+    market = await _create_market(client)
+    slug = market["slug"]
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE markets SET closes_at = now() - interval '1 second' WHERE slug = :slug"),
+            {"slug": slug},
+        )
+
+    detail = (await client.get(f"/api/markets/{slug}")).json()["market"]
+    listed = (await client.get("/api/markets")).json()["markets"][0]
+    assert detail["status"] == listed["status"] == (await _market_snapshot(slug))["status"] == (
+        "closed"
+    )
+
+
+async def test_reset_prices_both_sides_sequentially_and_preserves_closed_status(client, alice):
+    market = await _create_market(client)
+    slug = market["slug"]
+    await _buy(client, slug, 40, side="yes")
+    await _buy(client, slug, 40, side="no")
+    async with engine.connect() as conn:
+        market_id = (await conn.execute(
+            text("SELECT id FROM markets WHERE slug = :slug"), {"slug": slug}
+        )).scalar_one()
+        holdings = dict((await conn.execute(
+            text("SELECT side, shares FROM positions WHERE market_id = :id"), {"id": market_id}
+        )).all())
+    await close_market(market_id)
+    yes, no = await _market_q(slug)
+
+    response = await client.post("/api/account/reset")
+    assert response.status_code == 200, response.text
+
+    async with engine.connect() as conn:
+        sells = dict((await conn.execute(
+            text("SELECT side, amount_cents FROM trades WHERE market_id = :id AND action = 'sell'"),
+            {"id": market_id},
+        )).all())
+    assert sells == {
+        "no": round(proceeds_for_shares(yes, no, "no", holdings["no"]) * 100),
+        "yes": round(proceeds_for_shares(yes, no - holdings["no"], "yes", holdings["yes"]) * 100),
+    }
+    detail = (await client.get(f"/api/markets/{slug}")).json()["market"]
+    assert detail["status"] == "closed"
 
 
 # ------------------------------ sessions/auth -------------------------------

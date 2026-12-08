@@ -4,9 +4,8 @@
 # plan (DATABASE_URL is a dashboard secret).
 #
 # Free-tier realities: 512MB RAM, and the service sleeps after ~15 min of
-# inactivity — wake it with a free uptime pinger on /api/health every
-# 10 minutes (Render health checks are a paid feature, so the pinger is the
-# health story here). Migrations are NOT run by Render on the free plan:
+# inactivity. /api/health checks that the API can reach its database.
+# Migrations are applied separately on the free plan:
 # scripts/prepare-remote-db.py applies them (plus the demo seed) before the
 # first deploy.
 
@@ -15,7 +14,8 @@ services:
     name: meridian
     runtime: docker
     plan: free
-    autoDeploy: true        # push to main → rebuild + deploy
+    autoDeployTrigger: commit
+    healthCheckPath: /api/health
     envVars:
       - key: DATABASE_URL   # Aiven URI, set in the dashboard (secret)
         sync: false

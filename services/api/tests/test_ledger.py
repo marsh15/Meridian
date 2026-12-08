@@ -160,6 +160,23 @@ async def test_database_rejects_unbalanced_journal(client, alice):
             await session.commit()
 
 
+async def test_resolution_funds_payout_above_trade_receipts(client, alice):
+    market = await _create_market(client)
+    await _buy(client, market["slug"], 10, side="yes")
+    response = await client.post(
+        f"/api/markets/{market['slug']}/resolve", json={"outcome": "yes"},
+    )
+    assert response.status_code == 200, response.text
+    async with engine.connect() as conn:
+        market_id = (await conn.execute(
+            text("SELECT id FROM markets WHERE slug = :slug"), {"slug": market["slug"]}
+        )).scalar_one()
+    assert await _ledger_balance(KIND_MARKET_ESCROW, market_id=market_id) == 0
+    cash = await _ledger_balance(KIND_USER_CASH, user_id=alice["id"])
+    assert cash > 100_000
+    assert await _ledger_balance(KIND_SYSTEM) == -cash
+
+
 async def test_reset_accounts_mint_and_burn(client, alice):
     m = await _create_market(client)
     await _buy(client, m["slug"], 30)

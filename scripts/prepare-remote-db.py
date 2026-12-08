@@ -5,17 +5,18 @@ BEFORE the app is ever pointed at the database.
 
 Run from the repo root:
 
-    uv run --project services/api python scripts/prepare-remote-db.py "<URI>"
+    uv run --project services/api python scripts/prepare-remote-db.py
 
 Accepts the URI in whatever shape the provider hands it (postgres:// or
-postgresql://, `ssl-mode=` or `sslmode=`) and prints the exact normalized
-value to paste into the Render dashboard as DATABASE_URL.
+postgresql://, `ssl-mode=` or `sslmode=`) from DATABASE_URL or a hidden prompt.
 """
 
 import asyncio
+import getpass
 import os
 import sys
 from pathlib import Path
+from uuid import uuid4
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -38,15 +39,23 @@ def normalize(dsn: str) -> str:
 async def verify_listen_notify(raw_dsn: str) -> None:
     import asyncpg
 
+    received = asyncio.Event()
+    probe = f"meridian_probe_{uuid4().hex}"
+
+    def on_notify(_connection, _pid, _channel, payload):
+        if payload == probe:
+            received.set()
+
     listener = await asyncpg.connect(raw_dsn)
-    notifier = await asyncpg.connect(raw_dsn)
-    received: asyncio.Queue[str] = asyncio.Queue()
-    await listener.add_listener("market_ticks", lambda *_a, payload="": received.put_nowait(payload))
-    await asyncio.sleep(0.3)  # let the LISTEN register
-    await notifier.execute("SELECT pg_notify('market_ticks', $1)", '{"probe": true}')
     try:
-        payload = await asyncio.wait_for(received.get(), timeout=5.0)
-        print(f"LISTEN/NOTIFY round-trip ok ({payload}) — SSE live prices will work")
+        await listener.add_listener("meridian_deploy_probe", on_notify)
+        notifier = await asyncpg.connect(raw_dsn)
+        try:
+            await notifier.execute("SELECT pg_notify('meridian_deploy_probe', $1)", probe)
+            await asyncio.wait_for(received.wait(), timeout=5.0)
+        finally:
+            await notifier.close()
+        print("LISTEN/NOTIFY round-trip ok")
     except TimeoutError:
         print(
             "FAIL: NOTIFY was not delivered on a direct persistent connection.\n"
@@ -56,19 +65,20 @@ async def verify_listen_notify(raw_dsn: str) -> None:
         sys.exit(2)
     finally:
         await listener.close()
-        await notifier.close()
 
 
 def main() -> None:
-    if len(sys.argv) != 2:
+    if len(sys.argv) > 2:
         sys.exit(__doc__)
-    dsn = normalize(sys.argv[1].strip())
+    supplied = sys.argv[1] if len(sys.argv) == 2 else os.environ.get("DATABASE_URL")
+    dsn = normalize((supplied or getpass.getpass("Database URI: ")).strip())
     # app modules bind settings (and the engine) at import time
     os.environ["DATABASE_URL"] = dsn
     os.chdir(REPO / "services" / "api")
 
-    from alembic import command
     from alembic.config import Config
+
+    from alembic import command
 
     command.upgrade(Config("alembic.ini"), "head")
     print("migrations applied")
@@ -81,9 +91,6 @@ def main() -> None:
     # raw asyncpg parses `sslmode=` in the DSN query (the SQLAlchemy dialect
     # wants the `ssl=` kwarg form instead — hence normalize()'s output)
     asyncio.run(verify_listen_notify(dsn.replace("+asyncpg", "").replace("ssl=", "sslmode=")))
-
-    print("\nDATABASE_URL for the Render dashboard:")
-    print(dsn)
 
 
 if __name__ == "__main__":

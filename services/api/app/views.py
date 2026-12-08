@@ -2,6 +2,7 @@
 and marketView. Kept as SQL text because the shape (subqueries for volume,
 traders, 24h-ago price) is effectively a reporting view."""
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -34,6 +35,12 @@ def _price_cents(m: Any) -> int:
     return round(price_yes(m["q_yes"], m["q_no"]) * 100)
 
 
+def market_status(status: str, closes_at: datetime) -> str:
+    if status == "open" and closes_at <= datetime.now(UTC):
+        return "closed"
+    return status
+
+
 def market_view(m: Any, **extras: Any) -> dict:
     """m: row mapping with the MARKET_SELECT columns."""
     price = _price_cents(m)
@@ -52,7 +59,7 @@ def market_view(m: Any, **extras: Any) -> dict:
                       if hasattr(m["created_at"], "isoformat") else m["created_at"]),
         "price": price,
         "change24h": change,
-        "status": m["status"],
+        "status": market_status(m["status"], m["closes_at"]),
         "outcome": m["outcome"],
         "volumeCents": int(m["seed_volume_cents"]) + int(m["trade_volume_cents"] or 0),
         "traders": int(m["seed_traders"]) + int(m["trade_traders"] or 0),

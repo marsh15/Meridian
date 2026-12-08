@@ -4,6 +4,11 @@
 set -u
 
 cd /srv/api
+# Fly passes the release command as the container's arguments.
+if [ "${RELEASE_COMMAND:-0}" = "1" ]; then
+  exec "$@"
+fi
+
 .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8393 &
 API_PID=$!
 WEB_PID=""

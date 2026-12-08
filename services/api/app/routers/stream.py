@@ -21,6 +21,7 @@ from sqlalchemy import text
 from app.config import settings
 from app.db import SessionFactory
 from app.fanout import tick_hub
+from app.views import market_status
 
 router = APIRouter(prefix="/api")
 
@@ -43,7 +44,7 @@ async def _market_snapshot(slug: str) -> dict | None:
         row = (
             await session.execute(
                 text(
-                    "SELECT slug, event_seq, q_yes, q_no, status, outcome "
+                    "SELECT slug, event_seq, q_yes, q_no, status, outcome, closes_at "
                     "FROM markets WHERE slug = :slug"
                 ),
                 {"slug": slug},
@@ -57,7 +58,7 @@ async def _market_snapshot(slug: str) -> dict | None:
         0 if row.status == "resolved" else round(price_yes(row.q_yes, row.q_no) * 100)
     )
     return {"type": "tick", "slug": row.slug, "seq": row.event_seq, "price": price,
-            "status": row.status, "outcome": row.outcome}
+            "status": market_status(row.status, row.closes_at), "outcome": row.outcome}
 
 
 async def _tick_stream(slug: str | None) -> AsyncIterator[str]:

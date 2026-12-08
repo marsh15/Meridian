@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.intel.provider import LLMError, chat_json
+from app.intel.provider import LLMError, chat_json, structured_list
 from app.intel.rerank import rerank
 from app.intel.retrieval import gather_sources
 from app.intel.schemas import Driver, Explanation
@@ -150,15 +150,15 @@ async def generate_explanation(
         kind = d.get("kind") if d.get("kind") in DRIVER_KINDS else "other"
         return Driver(kind=kind, weight=round(weight, 2), evidence=str(d["evidence"])[:300])
 
+    narrative = raw_out.get("narrative")
+    if not isinstance(narrative, str) or not narrative.strip():
+        raise LLMError("model returned an empty or invalid narrative")
     explanation = Explanation(
-        narrative=str(raw_out.get("narrative", ""))[:2000],
-        drivers=[d for d in (_driver(x) for x in raw_out.get("drivers", [])) if d][:4],
+        narrative=narrative[:2000],
+        drivers=[d for d in (_driver(x) for x in structured_list(raw_out, "drivers")) if d][:4],
         confidence=raw_out.get("confidence") if raw_out.get("confidence")
         in ("low", "medium", "high") else "medium",
     )
-    if not explanation.narrative:
-        raise LLMError("model returned an empty narrative")
-
     payload = explanation.model_dump(by_alias=True)
     payload["range"] = range_key
     payload["window"] = {"from": since.isoformat(), "to": now.isoformat()}

@@ -184,18 +184,21 @@ async def post_burn(session: AsyncSession, user_id: int, amount_cents: int, memo
     ])
 
 
-async def post_escrow_burn(
-    session: AsyncSession, market_id: int, amount_cents: int, memo: str
+async def clear_settled_escrow(
+    session: AsyncSession, market_id: int, residual_cents: int
 ) -> None:
-    """Terminal drain of a resolved market's escrow: sub-cent truncation
-    across payouts and unsold losing-side inventory return to the system
-    account, so the market's escrow ends at exactly zero."""
-    if amount_cents <= 0:
+    """The system absorbs the LMSR subsidy or surplus at settlement."""
+    if residual_cents == 0:
         return
+    amount = abs(residual_cents)
+    system_direction, escrow_direction, ref_type = (
+        ("debit", "credit", "burn") if residual_cents > 0 else ("credit", "debit", "mint")
+    )
+    memo = f"resolution market {market_id}"
     await post_entries(session, new_transaction_id(), [
-        Entry(KIND_SYSTEM, "debit", amount_cents, ref_type="burn", memo=memo),
-        Entry(KIND_MARKET_ESCROW, "credit", amount_cents,
-              market_id=market_id, ref_type="burn", memo=memo),
+        Entry(KIND_SYSTEM, system_direction, amount, ref_type=ref_type, memo=memo),
+        Entry(KIND_MARKET_ESCROW, escrow_direction, amount,
+              market_id=market_id, ref_type=ref_type, memo=memo),
     ])
 
 

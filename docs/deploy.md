@@ -81,6 +81,7 @@ docker run --rm --entrypoint sh \
   meridian-single -c "cd /srv/api && .venv/bin/alembic upgrade head"
 docker run -d --name meridian-verify -p 127.0.0.1:8400:3000 \
   -e DATABASE_URL="postgresql+asyncpg://meridian:meridian@host.docker.internal:5434/meridian" \
+  -e SETTLEMENT_MODE=inline \
   -e REDIS_URL="" meridian-single
 curl -N localhost:8400/api/health                     # {"ok":true}
 curl -N -H 'Accept-Encoding: gzip' localhost:8400/api/markets/<slug>/stream  # ticks arrive unbuffered
@@ -111,11 +112,12 @@ One-time, in order:
    round-trip proof: the SSE backbone, verified before anything else):
 
    ```bash
-   uv run --project services/api python scripts/prepare-remote-db.py "<AIVEN URI>"
+   uv run --project services/api python scripts/prepare-remote-db.py
    ```
 
-   It prints the normalized `DATABASE_URL` to paste into Render
-   (`postgresql+asyncpg://…?sslmode=require`).
+   Paste the URI at the hidden prompt. In Render, set `DATABASE_URL`
+   using `postgresql+asyncpg://…?ssl=require` with the same database
+   credentials and host.
 4. Render: New → Blueprint → pick the repo; set `DATABASE_URL` as the
    one secret (the rest of the env comes from `render.yaml`:
    `SETTLEMENT_MODE=inline`, `COOKIE_SECURE=true`,
@@ -130,13 +132,16 @@ One-time, in order:
    # (the gzip header is what a browser sends; without it the check
    # can pass while browsers see a frozen stream)
    ```
-6. Pinger: a free uptime monitor (cron-job.org or UptimeRobot)
-   requesting `/api/health` every 10 minutes keeps both the service
-   awake and the database marked active. This is the free-tier health
-   story: Render's native health checks are a paid feature.
+6. Render checks `/api/health` for deployment readiness. An external
+   uptime check can also alert on outages between deployments.
 
 Database upgrades on later deploys: re-run step 3 (idempotent;
 migrations stop at head, the seed skips itself).
+
+For an application rollback, redeploy the previous image and repeat
+the health and streaming checks. Migration `m0009` appends balanced
+system subsidies for historically settled markets with escrow deficits.
+Those journal entries are retained on an application rollback.
 
 ## Scaling past one machine
 

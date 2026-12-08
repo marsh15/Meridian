@@ -55,6 +55,11 @@ Sign conventions (balance = Σ debit − Σ credit):
 | buy | debit market_escrow, credit user_cash |
 | sell | debit user_cash, credit market_escrow |
 | resolution payout | debit user_cash (per winner), credit market_escrow |
+| settlement with an escrow shortfall | debit market_escrow, credit system |
+| settlement with excess escrow | debit system, credit market_escrow |
+
+The system absorbs the LMSR subsidy or surplus at settlement, leaving the
+resolved market's escrow at zero without changing any trader's payout.
 
 Pre-ledger state was imported once, in migration m0006, as a single
 balanced `genesis` transaction (cash per user, escrow per live market,

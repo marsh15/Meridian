@@ -14,7 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.intel.provider import LLMError, chat_json
+from app.intel.provider import LLMError, chat_json, structured_list
 from app.intel.rerank import rerank
 from app.intel.retrieval import RawSource, gather_sources
 from app.intel.schemas import Brief, CasePoint, Catalyst, Source
@@ -133,15 +133,14 @@ async def generate_brief(market: Any) -> dict[str, Any]:
         return v if isinstance(v, str) and v in ("high", "medium", "low") else "medium"
 
     assessments: dict[int, str] = {}
-    for a in data.get("source_assessments", []):
+    for a in structured_list(data, "source_assessments"):
         if not isinstance(a, dict):
             continue
         idx = a.get("idx")
-        if isinstance(idx, bool) or not isinstance(idx, (int, float)):
+        if type(idx) is not int:
             continue
-        i = int(idx)
-        if i >= 1:
-            assessments[i] = _valid_quality(a.get("quality"))
+        if idx >= 1:
+            assessments[idx] = _valid_quality(a.get("quality"))
     sources = [
         Source(
             idx=i,
@@ -156,32 +155,29 @@ async def generate_brief(market: Any) -> dict[str, Any]:
 
     def _valid_cite(value: Any) -> int | None:
         """Accept only in-range 1-based indexes; anything else is 'no source'."""
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return None
-        idx = int(value)
-        return idx if 1 <= idx <= len(sources) else None
+        return value if type(value) is int and 1 <= value <= len(sources) else None
 
     def _point(item: Any) -> CasePoint | None:
         if not isinstance(item, dict) or not item.get("claim"):
             return None
         return CasePoint(claim=str(item["claim"])[:400], citation=_valid_cite(item.get("citation")))
 
+    summary = data.get("summary")
+    if not isinstance(summary, str) or not summary.strip():
+        raise LLMError("model returned an empty or invalid summary")
     brief = Brief(
         headline=str(data.get("headline", view["question"]))[:200],
-        summary=str(data.get("summary", ""))[:1200],
-        bullish=[p for p in (_point(x) for x in data.get("bullish", [])) if p][:4],
-        bearish=[p for p in (_point(x) for x in data.get("bearish", [])) if p][:4],
+        summary=summary[:1200],
+        bullish=[p for p in (_point(x) for x in structured_list(data, "bullish")) if p][:4],
+        bearish=[p for p in (_point(x) for x in structured_list(data, "bearish")) if p][:4],
         catalysts=[
             Catalyst(what=str(c.get("what", ""))[:300], when_hint=str(c.get("when_hint", ""))[:80],
                      citation=_valid_cite(c.get("citation")))
-            for c in data.get("catalysts", []) if isinstance(c, dict) and c.get("what")
+            for c in structured_list(data, "catalysts") if isinstance(c, dict) and c.get("what")
         ][:4],
         source_note=str(data.get("source_note", ""))[:300],
         sources=sources,
     )
-    if not brief.summary:
-        raise LLMError("model returned an empty summary")
-
     payload = brief.model_dump(by_alias=True)
     async with SessionFactory() as session:
         await session.execute(

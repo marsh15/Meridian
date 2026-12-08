@@ -14,6 +14,8 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 test("signup, create a market, buy YES, and resolve it as the creator", async ({
   page,
 }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
   const stamp = Date.now();
   const email = `e2e-${stamp}@example.com`;
   const password = "meridian-e2e"; // >= 6 chars
@@ -107,6 +109,20 @@ test("signup, create a market, buy YES, and resolve it as the creator", async ({
     await expect(page.getByText(/^YES$/)).toBeVisible();
   });
 
+  await test.step("sell the full fractional position using the trade panel", async () => {
+    await page.getByRole("button", { name: "Sell", exact: true }).click();
+    await page.locator(".trade-card").getByRole("button", { name: "All", exact: true }).click();
+    await page.getByRole("button", { name: "Sell Yes", exact: true }).click();
+    await expect(page.getByRole("status")).toContainText(/Sold [\d.]+ YES/);
+    await expect(page.getByText("Your position")).toHaveCount(0);
+    await expect(page.getByTitle("Virtual balance")).toContainText("$1,000.00");
+
+    await page.getByRole("button", { name: "Buy", exact: true }).click();
+    await page.getByLabel("Trade amount in dollars").fill("10");
+    await page.getByRole("button", { name: "Buy Yes", exact: true }).click();
+    await expect(page.getByTitle("Virtual balance")).toContainText("$990.00");
+  });
+
   await test.step("resolve the market YES via the creator-tools card", async () => {
     await expect(page.getByText("Creator tools")).toBeVisible();
 
@@ -126,4 +142,32 @@ test("signup, create a market, buy YES, and resolve it as the creator", async ({
       page.getByRole("button", { name: "Market resolved" }),
     ).toBeDisabled();
   });
+
+  await test.step("verify the settled balance and empty portfolio after reload", async () => {
+    await page.reload();
+    await expect(page.getByText("Resolved YES.")).toBeVisible();
+    await page.getByRole("link", { name: "Portfolio", exact: true }).click();
+    await expect(page.getByText("No open positions.")).toBeVisible();
+    await expect(page.getByTitle("Virtual balance")).toContainText(/\$1,006\.\d{2}/);
+  });
+  expect(pageErrors).toEqual([]);
+});
+
+test("mobile navigation reaches the categories index through the command palette", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const trigger = page.getByRole("button", { name: /Search \(Command K\)/ });
+  await trigger.click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.getByRole("option", { name: /Categories/ }).click();
+  await expect(page.getByRole("heading", { name: "The index." })).toBeVisible();
+  const overflow = await page.evaluate(() =>
+    document.documentElement.scrollWidth > window.innerWidth
+  );
+  expect(overflow).toBe(false);
 });

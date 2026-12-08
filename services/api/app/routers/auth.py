@@ -19,7 +19,9 @@ from app.db import get_session
 from app.deps import current_user
 from app.events import record_event
 from app.ratelimit import auth_limit, reset_limit
+from app.redis import invalidate_markets_cache
 from app.security import hash_password, verify_password
+from app.views import market_status
 
 router = APIRouter(prefix="/api")
 
@@ -163,26 +165,34 @@ async def reset_account(
     The market is left consistent instead of holding inventory nobody owns."""
     async with session.begin():
         # lock order matches place_order: markets → user → positions
-        await session.execute(
+        locked_markets = set((await session.execute(
             text("SELECT m.id FROM markets m JOIN positions p ON p.market_id = m.id "
                  "WHERE p.user_id = :u AND p.shares > 0 ORDER BY m.id FOR UPDATE OF m"),
             {"u": user["id"]},
-        )
+        )).scalars())
         current = (await session.execute(
             text("SELECT balance_cents FROM users WHERE id = :id FOR UPDATE"),
             {"id": user["id"]},
         )).scalar_one()
         positions = (await session.execute(
-            text("SELECT p.market_id, p.side, p.shares, m.slug, m.q_yes, m.q_no "
+            text("SELECT p.market_id, p.side, p.shares, m.slug, m.q_yes, m.q_no, "
+                 "m.status, m.closes_at "
                  "FROM positions p JOIN markets m ON m.id = p.market_id "
-                 "WHERE p.user_id = :u AND p.shares > 0 ORDER BY p.market_id FOR UPDATE"),
+                 "WHERE p.user_id = :u AND p.shares > 0 ORDER BY p.market_id, p.side "
+                 "FOR UPDATE OF p"),
             {"u": user["id"]},
         )).mappings().all()
+        # A buy on another market may have committed before we locked the user.
+        # Retry without acquiring a new market lock after the user lock.
+        if any(p["market_id"] not in locked_markets for p in positions):
+            raise HTTPException(409, "Your positions changed during reset. Please retry.")
 
         proceeds_total = 0
+        quantities: dict[int, tuple[Decimal, Decimal]] = {}
         for p in positions:
-            proceeds = proceeds_for_shares(p["q_yes"], p["q_no"], p["side"], p["shares"])
-            amount_cents = round(float(proceeds) * 100)
+            yes, no = quantities.get(p["market_id"], (p["q_yes"], p["q_no"]))
+            proceeds = proceeds_for_shares(yes, no, p["side"], p["shares"])
+            amount_cents = round(proceeds * 100)
             proceeds_total += amount_cents
             side_col = f"q_{p['side']}"
             await session.execute(
@@ -211,6 +221,7 @@ async def reset_account(
                      "RETURNING event_seq, q_yes, q_no"),
                 {"id": p["market_id"]},
             )).first()
+            quantities[p["market_id"]] = (seq_row.q_yes, seq_row.q_no)
             price_after = round(price_yes(seq_row.q_yes, seq_row.q_no) * 100)
             await session.execute(
                 text("INSERT INTO price_history (market_id, price_cents) VALUES (:m, :p)"),
@@ -223,7 +234,8 @@ async def reset_account(
                          "priceCents": price_cents, "amountCents": amount_cents,
                          "trader": user["display_name"], "idempotencyKey": None},
                 notify={"type": "tick", "slug": p["slug"], "seq": seq_row.event_seq,
-                        "price": price_after, "status": "open", "outcome": None},
+                        "price": price_after,
+                        "status": market_status(p["status"], p["closes_at"]), "outcome": None},
             )
 
         target = settings.start_balance_cents
@@ -236,6 +248,8 @@ async def reset_account(
             await ledger.post_mint(session, user["id"], delta, "account reset")
         elif delta < 0:
             await ledger.post_burn(session, user["id"], -delta, "account reset")
+    if positions:
+        await invalidate_markets_cache()
     row = (
         await session.execute(
             text("SELECT id, email, display_name, balance_cents FROM users WHERE id = :id"),

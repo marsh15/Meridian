@@ -153,9 +153,8 @@ async def settle_market(market_id: int, outcome: str) -> dict[str, Any]:
                 {"m": market_id},
             )
             await ledger.post_payouts(session, market_id, payouts)
-            # sub-cent truncation across payouts and unsold losing-side
-            # inventory leave dust in escrow — drain it so a resolved
-            # market's escrow ends at exactly zero
+            # LMSR payouts can exceed trading receipts. Settle the
+            # difference with the system account in either direction.
             residual = (
                 await session.execute(
                     text("SELECT COALESCE(SUM(CASE WHEN e.direction = 'debit' "
@@ -165,10 +164,7 @@ async def settle_market(market_id: int, outcome: str) -> dict[str, Any]:
                     {"m": market_id},
                 )
             ).scalar_one()
-            if residual > 0:
-                await ledger.post_escrow_burn(
-                    session, market_id, int(residual), f"resolution market {market_id}"
-                )
+            await ledger.clear_settled_escrow(session, market_id, int(residual))
             await record_event(
                 session,
                 aggregate=f"market:{m['slug']}",

@@ -119,8 +119,12 @@ async def test_brief_generation_binds_real_citations(client, alice, monkeypatch)
     assert len(calls) == 1
 
 
-async def test_brief_rejects_empty_model_output(client, alice, monkeypatch):
-    _patch_pipeline(monkeypatch, briefs_mod, {"headline": "x", "summary": ""}, [])
+@pytest.mark.parametrize("model_output", [
+    {"headline": "x", "summary": ""},
+    {"headline": "x", "summary": "A valid summary", "source_assessments": None},
+])
+async def test_brief_rejects_invalid_model_output(client, alice, monkeypatch, model_output):
+    _patch_pipeline(monkeypatch, briefs_mod, model_output, [])
     monkeypatch.setattr(settings, "llm_base_url", "http://stub:1/v1")
     r = await client.post("/api/markets", json={
         "question": "Will this broken model output get rejected cleanly?",

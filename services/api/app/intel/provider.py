@@ -32,6 +32,13 @@ _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
 
 
+def structured_list(output: dict, field: str) -> list:
+    value = output.get(field, [])
+    if not isinstance(value, list):
+        raise LLMError(f"model returned an invalid {field} list")
+    return value
+
+
 def _extract_json(content: str) -> dict[str, Any]:
     stripped = _THINK.sub("", content).strip()
     # tolerate prose fences around the object
@@ -95,8 +102,10 @@ async def chat_json(messages: list[dict[str, str]], *, max_tokens: int = 1400) -
                 # candidate on the fallback attempt
                 if not content.strip() and attempt == 2:
                     content = message.get("reasoning") or ""
-            except (KeyError, IndexError, ValueError) as err:
+            except (AttributeError, KeyError, IndexError, TypeError, ValueError) as err:
                 raise LLMError(f"malformed LLM response: {err}") from err
+            if not isinstance(content, str):
+                raise LLMError("malformed LLM response content")
             if not content.strip() and attempt == 1:
                 body = {k: v for k, v in body.items() if k != "response_format"}
                 continue

@@ -8,3 +8,7 @@ minimumReleaseAgeExclude:
   - "@vitest/mocker@5.0.3"
   - "@vitest/spy@5.0.3"
   - vitest@5.0.3
+overrides:
+  next>postcss: "^8.5.23"
+  source-map-js: "^1.2.2"
+  vite: "^8.3.3"

@@ -34,9 +34,9 @@ primary_region = "iad"
 
 # an HTTP check, not just a TCP connect: it goes through the Next server's
 # /api/* rewrite to the API loopback, so a wedged half fails the check
-[[checks]]
-  port = 3000
-  http_path = "/api/health"
+[[http_service.checks]]
+  method = "GET"
+  path = "/api/health"
   interval = "10s"
   timeout = "3s"
   grace_period = "30s"
@@ -44,8 +44,8 @@ primary_region = "iad"
 # release phase runs in the newly built image before traffic shifts:
 # migrations apply with the same code that will serve them (alembic.ini
 # and the alembic/ dir resolve relative to services/api, hence the cd)
-[release]
-  command = "cd /srv/api && .venv/bin/alembic upgrade head"
+[deploy]
+  release_command = "/srv/api/.venv/bin/alembic upgrade head"
 
 [[vm]]
   size = "shared-cpu-1x"

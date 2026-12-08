@@ -11,10 +11,10 @@ market maker, instant fills, live prices over SSE, play money.
 
 ## Live demo
 
-The exchange runs on a $0 stack at **https://meridian-8j09.onrender.com**:
-Render's free tier (one container: Next.js standalone proxying the FastAPI
-service) with Postgres on Aiven's free plan. Sign up with any
-email/password and trade. Balances are play money, orders fill instantly
+The hosted demo at **https://meridian-8j09.onrender.com** uses Render and
+Aiven. On 2026-12-08 its health check reported a database DNS error.
+Use the local setup below to try the exchange. Sign up with an email and
+password to trade. Balances are play money, orders fill instantly
 against the LMSR market maker, and the double-entry ledger reconciles
 every fill ([deploy profile](docs/deploy.md)).
 
@@ -62,6 +62,9 @@ architecture (Kafka, Temporal, ledger, charts, AI layer) is in
 
 ## Run it
 
+Install Docker with Compose, Node.js 22, pnpm 12.8.1, and uv with Python
+3.13 before starting the local stack.
+
 ```bash
 make dev
 ```
@@ -83,13 +86,18 @@ traces are in Grafana's Explore → Tempo. The Temporal UI is opt-in:
 make test        # API: math, money, concurrency, idempotency, lifecycle, pagination, relay, consumers, ledger, workflows, intel
 make typecheck   # web: tsc --noEmit
 make test-unit   # web: Vitest, lib/amm.ts mirror against Python-engine fixtures
+pnpm --filter meridian-web exec playwright install chromium
 make test-e2e    # web: Playwright happy path (signup → trade → resolve); boots the stack
+pnpm --filter meridian-web build
 ```
 
-To switch the intelligence layer on locally: `ollama serve`, then run the
-API with `LLM_BASE_URL=http://localhost:11434/v1` (any OpenAI-compatible
+To switch the intelligence layer on locally, run `ollama serve` and
+`ollama pull qwen3:1.7b`, then run the API with
+`LLM_BASE_URL=http://localhost:11434/v1` (any OpenAI-compatible
 endpoint + key works too). Briefs/explanations answer 503 without it, and
 the chart's event-timeline markers work regardless.
+For a local model that needs more than the default 60 seconds to answer,
+set `LLM_TIMEOUT_S` to a value that fits the machine.
 
 The event backbone runs alongside: `make db` brings up Postgres + Kafka
 (single-node KRaft), `make events` runs the outbox→Kafka relay and the
