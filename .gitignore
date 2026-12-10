@@ -28,3 +28,6 @@ playwright-report/
 # misc
 .DS_Store
 *.log
+
+# /brag render scratch (final cut lives at docs/demo.mp4)
+brag-output/
