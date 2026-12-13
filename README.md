@@ -11,18 +11,19 @@ market maker, instant fills, live prices over SSE, play money.
 
 ## Live demo
 
-The hosted demo at **https://meridian-8j09.onrender.com** uses Render and
-Aiven. On 2026-12-08 its health check reported a database DNS error.
-Use the local setup below to try the exchange. Sign up with an email and
-password to trade. Balances are play money, orders fill instantly
-against the LMSR market maker, and the double-entry ledger reconciles
-every fill ([deploy profile](docs/deploy.md)).
+The hosted demo at **https://meridian-8j09.onrender.com** runs on Render
+(web) and Aiven (Postgres). It is healthy again: it was re-verified on
+2026-12-12 after the database was repaired and migration `m0009` applied.
+Sign up with an email and password to trade. Balances are play money,
+orders fill instantly against the LMSR market maker, and the double-entry
+ledger reconciles every fill ([deploy profile](docs/deploy.md)).
 
 Free-tier caveats: after ~15 min idle the service sleeps, so the first
-load pays a ~50 s cold start (an uptime pinger keeps it warm otherwise),
-and this profile scales the architecture down: settlement runs inline
-and cache/rate-limits/fan-out fail open with Redis, Kafka, and Temporal
-off. The full stack runs locally with `make dev` below.
+load pays a ~50 s cold start (an optional external uptime monitor on
+`/api/health`, see [docs/deploy.md](docs/deploy.md), can keep it warm), and
+this profile scales the architecture down: settlement runs inline
+with Redis, Kafka, and Temporal off. Rate limits fall back to per-process
+counters when Redis is unavailable. The full stack runs locally with `make dev` below.
 
 ## Architecture
 
@@ -51,10 +52,10 @@ the same code minus Kafka, Temporal, and Redis.
 | Workflows | Temporal (single node, own Postgres) for the durable market lifecycle: close timers, settlement, payout ([ADR 0008](docs/adr/0008-temporal-lifecycle.md)) |
 | Realtime | SSE + Postgres LISTEN/NOTIFY, fanned out through Redis pub/sub ([ADR 0009](docs/adr/0009-redis-layer.md)) |
 | Events | Transactional outbox → Kafka relay → candles · volume · analytics consumers ([failure model](docs/failure-model.md)) |
-| Cache/limits | Redis: hot-market cache, fixed-window rate limits, SSE fan-out; every use fails open |
+| Cache/limits | Redis: hot-market cache, fixed-window rate limits, SSE fan-out; rate limits fall back to per-process counters |
 | Intelligence | Market briefs + move explanations: keyless retrieval (news RSS, Wikipedia) → lexical rerank → any OpenAI-compatible LLM (Ollama locally) → cited, validated structure ([ADR 0010](docs/adr/0010-intelligence-layer.md)) |
 | Observability | OTel → collector → Prometheus · Tempo · Grafana (order-pipeline dashboard) + k6 load profile |
-| Tests | pytest (API core) · Vitest (AMM mirror vs Python fixtures) · Playwright (signup→trade→resolve) |
+| Tests | pytest (API) · Vitest (AMM mirror vs Python fixtures) · Playwright (creator and trader signup → trade → resolve; run locally) |
 
 Decisions are recorded in [docs/adr/](docs/adr/); the phased target
 architecture (Kafka, Temporal, ledger, charts, AI layer) is in
@@ -87,14 +88,19 @@ make test        # API: math, money, concurrency, idempotency, lifecycle, pagina
 make typecheck   # web: tsc --noEmit
 make test-unit   # web: Vitest, lib/amm.ts mirror against Python-engine fixtures
 pnpm --filter meridian-web exec playwright install chromium
-make test-e2e    # web: Playwright happy path (signup → trade → resolve); boots the stack
+make test-e2e    # web: Playwright happy path (creator opens and resolves, a second user trades); boots the stack on a production build
 pnpm --filter meridian-web build
 ```
+
+The API test suite drops and recreates `meridian_test` on the configured
+local PostgreSQL server. Use a disposable local instance and do not keep
+needed data in that database.
 
 To switch the intelligence layer on locally, run `ollama serve` and
 `ollama pull qwen3:1.7b`, then run the API with
 `LLM_BASE_URL=http://localhost:11434/v1` (any OpenAI-compatible
-endpoint + key works too). Briefs/explanations answer 503 without it, and
+endpoint + key works too). Without it the AI brief and "Explain this
+range" panels are hidden (the web app asks `GET /api/intel/status`), and
 the chart's event-timeline markers work regardless.
 For a local model that needs more than the default 60 seconds to answer,
 set `LLM_TIMEOUT_S` to a value that fits the machine.
@@ -105,7 +111,12 @@ three consumers (candles, volume, analytics) together. The full delivery
 contract (dual-write avoidance, at-least-once, effectively-once
 application, DLQ policy) is [docs/failure-model.md](docs/failure-model.md).
 
-CI (`.github/workflows/ci.yml`) runs pytest and tsc + Vitest on every push.
+CI (`.github/workflows/ci.yml`) runs on every push to `main` and on pull
+requests: API ruff + pytest against Postgres, web tsc + Vitest + the
+production build, and a Docker build of the deploy image (no push). The
+Kafka pipeline test skips itself in CI because no broker runs there, and
+the Playwright e2e is a local check (`make test-e2e`), since it needs the
+full compose stack.
 
 ## Performance
 
@@ -137,9 +148,11 @@ apps/web/          Next.js client (components ported from v0.2, design CSS kept 
 packages/contracts Shared Zod API schemas (workspace package)
 services/api/      FastAPI service (app/, alembic/, tests/) + relay/ + consumers/ + worker/
 docker/            compose config: collector, Prometheus, Tempo, Grafana provisioning + dashboard
-deploy/            single-machine entrypoint (see Dockerfile / fly.toml / docs/deploy.md)
+deploy/            single-machine container entrypoint (see Dockerfile / render.yaml / docs/deploy.md)
 load/              k6 order-path profile
-docs/              ADRs + ROADMAP + failure model + architecture.excalidraw
+docs/              ADRs + ROADMAP + deploy guide + failure model + architecture.excalidraw
+render.yaml        Render Blueprint (primary deployment profile)
+Dockerfile         single-container production image (Next standalone + API)
 ```
 
 ## How the interesting parts work
@@ -166,6 +179,10 @@ docs/              ADRs + ROADMAP + failure model + architecture.excalidraw
   the request and the exact response body, so a replayed or racing duplicate
   returns the original fill instead of trading again, including a retry
   that lands after the market closed (tested).
+- Creators and trading: the account that opens a market resolves it, so it
+  cannot also trade it (the API rejects the order and the market page shows
+  "You created this market, so you can't trade it";
+  [ADR 0002](docs/adr/0002-creator-resolves-markets.md) amendment).
 - Market lifecycle: durable execution on Temporal
   ([ADR 0008](docs/adr/0008-temporal-lifecycle.md)). A workflow timer
   closes each market at `closes_at`, the workflow waits crash-safely for
@@ -182,12 +199,12 @@ docs/              ADRs + ROADMAP + failure model + architecture.excalidraw
   unsold losing-side inventory return to the system account.
 - Read models: trades and price history paginate by keyset
   (`?limit&before_id`), so live inserts can't skew a page walk.
-- Redis, fail-open: fixed-window rate limits (auth/orders/creates/
+- Redis: fixed-window rate limits (auth/orders/creates/
   resets, 429 + `Retry-After`; proxy headers only trusted behind
   `TRUST_PROXY_HEADERS`), a 2-second hot cache on the markets list (purged
   by content-changing writes so a client never sees a list that predates
   its own write), and the SSE fan-out above. Redis down or unset means the
-  limiter allows, the cache misses, and the stream falls back; the API
+  limiter uses per-process counters, the cache misses, and the stream falls back; the API
   stays correct without it.
 - Observability: every process pushes OTLP to the collector; Grafana's
   order-pipeline dashboard watches order/matching latency percentiles,
@@ -213,17 +230,25 @@ docs/              ADRs + ROADMAP + failure model + architecture.excalidraw
 
 ## Production
 
-Deploying: [docs/deploy.md](docs/deploy.md). One Fly machine runs Next
-(standalone) + the API behind the same origin, with managed Postgres; the
-image, `fly.toml`, and an SSE-through-the-proxy verification recipe are in
-the repo. Everything else is env-driven
+Deploying: [docs/deploy.md](docs/deploy.md). The primary profile is
+Render + Aiven: one Docker web service runs Next (standalone) + the API
+behind the same origin, with Postgres on Aiven's free plan; `render.yaml`
+is the Blueprint, and the repo also has the image and an
+SSE-through-the-proxy verification recipe that works on macOS and Linux.
+Everything else is env-driven
 (`services/api/.env.example` documents the knobs): `DATABASE_URL` for the
-real Postgres (`postgres://` DSNs are normalized automatically),
-`COOKIE_SECURE=true` behind HTTPS, `CORS_ORIGINS` pinned to the deployed
-origin, `REDIS_URL` to switch on cache/limits/fan-out,
+real Postgres (`postgres://` DSNs, including Aiven's, are normalized
+automatically), `COOKIE_SECURE=true` behind HTTPS, `CORS_ORIGINS` only if
+another origin must call the API directly (the web app is same-origin),
+`REDIS_URL` to switch on cache/limits/fan-out,
 `KAFKA_BOOTSTRAP_SERVERS` and `TEMPORAL_ADDRESS` for the backbone and
 workflow server, and `SETTLEMENT_MODE=inline` if a deployment runs without
 a lifecycle worker.
+
+## Contributing, security, license
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+Meridian is released under the [MIT license](LICENSE).
 
 ## History
 

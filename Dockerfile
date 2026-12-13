@@ -25,8 +25,10 @@ RUN corepack enable
 COPY --from=web-deps /repo ./
 COPY apps/web apps/web
 COPY packages/contracts packages/contracts
-# MERIDIAN_API_URL is read by the /api/* rewrite at server start; the
-# entrypoint exports the same loopback before node boots
+# The /api/* rewrite in next.config.ts is resolved here, at build time, and
+# baked into the standalone server: MERIDIAN_API_URL is read now, not at
+# container start. Unset, it targets the API loopback (127.0.0.1:8393) that
+# the entrypoint binds, which is what this image needs
 RUN pnpm --filter meridian-web exec next build
 
 # ---------- stage 3: API venv (uv-managed python, final paths) ----------

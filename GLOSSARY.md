@@ -11,7 +11,7 @@ The shared language of the prediction market. No implementation details.
 - **Market order**: an instruction to buy or sell shares right now at the current market price. No resting orders.
 - **Fill**: an executed market order: side (YES/NO), buy or sell, shares, price, dollar amount, trader, time.
 - **Market price**: the current YES price in cents, always between 1¢ and 99¢. Moves with net buying and selling.
-- **Creator**: the trader who opened a market. Writes its resolution rules and issues its resolution.
+- **Creator**: the trader who opened a market. Writes its resolution rules and issues its resolution. Cannot trade its own market ([ADR 0002](docs/adr/0002-creator-resolves-markets.md)).
 - **Resolution**: the creator's final ruling that a market ended YES or NO.
 - **Settlement**: what happens at resolution. Each winning share pays $1 to its holder; losing shares expire worthless.
 - **Demo trader**: a system-seeded trader with a display name and holdings, but no usable credentials; exists so markets show activity. Always attributed by name, never as an anonymous collective.

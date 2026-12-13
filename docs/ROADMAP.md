@@ -13,10 +13,10 @@ lists the trigger that unlocks it.
 | Web | Next.js 15 (App Router) + TypeScript + TanStack Query + Zod, bespoke CSS design system (kept from v0.2) |
 | API | Python · FastAPI · Pydantic v2 · SQLAlchemy 2.0 async (asyncpg) · Alembic · uv |
 | Money | BIGINT cents + NUMERIC(24,10) shares, Decimal end-to-end (ADR 0005) |
-| Realtime | SSE + Postgres LISTEN/NOTIFY (ADR 0004) |
+| Realtime | SSE + Postgres LISTEN/NOTIFY, fanned out through Redis pub/sub (ADR 0004, ADR 0009) |
 | Events | Transactional outbox table → Kafka relay + consumer groups (ADR 0006, phase 2 shipped) |
-| Store | PostgreSQL 16 (Docker) |
-| Tests | pytest (AMM invariants, concurrency, auth) |
+| Store | PostgreSQL 16 (Docker locally, Aiven in production) |
+| Tests | pytest (API: AMM invariants, money, concurrency, lifecycle, ledger, relay/consumers, intel) · Vitest (AMM mirror) · Playwright (local) |
 | Dev | Docker Compose for infra, apps on host |
 
 ## Phase 2: event backbone (shipped)
@@ -66,11 +66,13 @@ system intact; that boundary held.
   hot read), fixed-window rate limits, and SSE fan-out via a per-process
   pg LISTEN → Redis PUBLISH bridge; every use fails open
   ([ADR 0009](adr/0009-redis-layer.md)).
-- Native WebSockets with a snapshot+delta+sequence protocol (the SSE
-  events already carry sequence numbers), when two-way or high-frequency
-  book updates exist; that is, if ADR 0001 is revisited for a CLOB.
-- Go: only for a CLOB matching engine (deterministic, price-time
-  priority, per-market sequencing). Not applicable while fills are LMSR.
+- Native WebSockets, considered and deferred, not built: a
+  snapshot+delta+sequence protocol (the SSE events already carry sequence
+  numbers) is only warranted when two-way or high-frequency book updates
+  exist; that is, if ADR 0001 is revisited for a CLOB.
+- Go, considered and deferred, not built: only for a CLOB matching engine
+  (deterministic, price-time priority, per-market sequencing). Not
+  applicable while fills are LMSR.
 - Observability, shipped: OTel → collector → Prometheus/Grafana/Tempo in
   compose; order-pipeline dashboard (p50/p95/p99 order + matching
   latency, cache ratio, outbox/consumer lag); k6 order-path profile with
@@ -78,11 +80,14 @@ system intact; that boundary held.
 - pnpm workspaces, shipped: `packages/contracts` (shared Zod schemas) as
   the second JS package; Turborepo deferred until build orchestration
   actually hurts.
-- Deployment, shipped: a single-machine Fly profile with Next standalone
-  + API in one container, release-phase migrations, and SSE verified
-  unbuffered through the edge locally ([deploy.md](deploy.md)). The same
-  image runs live on Render's free tier with Postgres on Aiven; the Fly
-  profile itself hasn't been deployed (it awaits `flyctl auth login`).
+- Deployment, shipped: Render + Aiven is the primary profile: Next
+  standalone + API in one container on Render's free tier with Postgres on
+  Aiven, migrations applied by `scripts/prepare-remote-db.py`, and SSE
+  verified unbuffered through the edge ([deploy.md](deploy.md),
+  `render.yaml`). The live demo was re-verified on 2026-12-12 after the
+  database was repaired and migration `m0009` applied. An optional
+  external uptime monitor on `/api/health` is documented; none is
+  configured in the repo.
 
 ## Phase 6: intelligence (shipped 2026-10-01)
 

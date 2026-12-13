@@ -48,10 +48,10 @@ per-client fallback.
 
 ## Consequences
 
-- `docker compose` runs Redis by default; the single-machine Fly
-  profile runs without it (`REDIS_URL=""`), which is correct at one
+- `docker compose` runs Redis by default; the single-machine
+  Render profile runs without it (`REDIS_URL=""`), which is correct at one
   instance and is the shape `docs/deploy.md` scales out of first
-  (point `REDIS_URL` at Upstash, add a machine).
+  (point `REDIS_URL` at Upstash, add an instance).
 - SSE clients consume Redis pub/sub, not Postgres connections; the
   active-stream count is exported (`meridian_sse_active_streams`).
 - One implementation footgun is encoded in a comment and a test-shaped

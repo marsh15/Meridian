@@ -4,10 +4,6 @@
 set -u
 
 cd /srv/api
-# Fly passes the release command as the container's arguments.
-if [ "${RELEASE_COMMAND:-0}" = "1" ]; then
-  exec "$@"
-fi
 
 .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8393 &
 API_PID=$!
@@ -35,7 +31,7 @@ done
 cd /srv/web/apps/web
 # platforms inject PORT (Render defaults it to 10000); same-machine loopback.
 # A real export, not a command-scoped assignment — the echo below (and any
-# future use) must not trip set -u on hosts that inject nothing (Fly, docker)
+# future use) must not trip set -u on hosts that inject nothing (plain docker)
 PORT="${PORT:-3000}"
 export PORT
 HOSTNAME=0.0.0.0 node server.js &

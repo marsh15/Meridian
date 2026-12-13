@@ -79,3 +79,20 @@ jobs:
       # a prerender/build failure must fail the PR, not the first deploy
       - name: Production build
         run: pnpm --filter meridian-web build
+
+  docker:
+    name: docker — image build (no push)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # the deploy image must keep building: the same Dockerfile Render builds
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

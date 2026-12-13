@@ -1,5 +1,5 @@
-# Render Blueprint — the free-tier deployment profile (docs/deploy.md §"Free
-# tier: Render + Aiven"). One Docker web service: Next standalone on $PORT,
+# Render Blueprint — the primary deployment profile (docs/deploy.md). One
+# Docker web service: Next standalone on $PORT,
 # the FastAPI API on loopback behind it, Postgres hosted on Aiven's free
 # plan (DATABASE_URL is a dashboard secret).
 #
@@ -26,4 +26,8 @@ services:
       - key: TRUST_PROXY_HEADERS
         value: "true"       # Render's proxy sets X-Forwarded-For
       - key: REDIS_URL
-        value: ""           # fail-open: rate limits/cache/fan-out off
+        value: ""           # per-process limits; cache off, Postgres fan-out
+      # Optional, not set here: CORS_ORIGINS. The browser reaches the API
+      # through the same origin (Next rewrite), so it is only needed if a
+      # different origin must call the API directly, e.g.
+      #   CORS_ORIGINS=https://meridian-8j09.onrender.com
