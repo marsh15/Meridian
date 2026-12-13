@@ -14,6 +14,7 @@ from fastapi.params import Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import metrics
+from app.config import settings
 from app.db import get_session
 from app.intel import briefs, explain
 from app.intel.provider import LLMError, LLMNotConfigured
@@ -39,7 +40,15 @@ async def _market_or_404(session: AsyncSession, slug: str):
 def _map_llm_error(err: LLMError) -> HTTPException:
     if isinstance(err, LLMNotConfigured):
         return HTTPException(503, "Intelligence layer not configured — set LLM_BASE_URL.")
-    return HTTPException(502, f"Model call failed: {err}")
+    # upstream detail (URLs, status bodies, provider messages) stays in the logs
+    log.warning("intel model call failed: %s", err)
+    return HTTPException(502, "The model couldn't produce a result. Try again shortly.")
+
+
+@router.get("/intel/status")
+async def intel_status() -> dict:
+    """Lets the web app hide AI affordances when no LLM is configured."""
+    return {"llmConfigured": settings.llm_configured}
 
 
 @router.get("/markets/{slug}/brief")

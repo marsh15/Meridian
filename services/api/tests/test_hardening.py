@@ -14,12 +14,13 @@ from app.amm import cost, price_yes, proceeds_for_shares, shares_for_dollars
 from app.db import SessionFactory, engine
 from app.market_lifecycle import close_market
 from app.routers.stream import _market_snapshot
+from tests.helpers import creator_post
 
 FUTURE = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
 
 
 async def _create_market(client, yes=50, question="Will the hardening tests pass by October 2026?"):
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": question, "category": "Tech", "closesAt": FUTURE,
         "description": "d", "resolution": "r", "initialYes": yes,
     })
@@ -322,6 +323,19 @@ async def test_proxy_headers_honored_when_trusted(client, fake_redis, monkeypatc
         assert r.status_code == 401  # never limited
 
 
+async def test_untrusted_fly_header_cannot_bypass_render_limits(client, fake_redis, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "auth_requests_per_minute", 2)
+    monkeypatch.setattr(settings, "trust_proxy_headers", True)
+    for i in range(3):
+        r = await client.post(
+            "/api/auth/login", json={"email": "x@test.io", "password": "wrong-password"},
+            headers={"X-Forwarded-For": "192.0.2.1", "Fly-Client-IP": f"10.0.0.{i}"},
+        )
+        assert r.status_code == (401 if i < 2 else 429)
+
+
 # --------------------------- candle ordering guard --------------------------
 
 
@@ -330,7 +344,7 @@ async def test_late_trade_cannot_overwrite_settlement_candle(client, alice):
 
     m = await _create_market(client, question="Will the candle guard pass by October 2026?")
     await _buy(client, m["slug"], 20)
-    res = await client.post(f"/api/markets/{m['slug']}/resolve", json={"outcome": "yes"})
+    res = await creator_post(f"/api/markets/{m['slug']}/resolve", json={"outcome": "yes"})
     assert res.status_code == 200
 
     async with engine.connect() as conn:

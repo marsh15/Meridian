@@ -62,8 +62,15 @@ markets on first boot.
   Temporal deployment, which compose provides (with its own throwaway
   Postgres so event history never shares the app database).
 - Settlement latency gains one hop (signal → activity → confirm, ~0.6 s
-  locally); the endpoint returns 503 with a clear message if the worker
-  cannot confirm, rather than silently leaving markets unresolved.
+  locally). If the outcome cannot be handed to the workflow (Temporal
+  unreachable, signal refused) the endpoint returns 503 with a clear
+  message. If the signal was delivered but the worker has not confirmed
+  within the confirm window (5 s), the endpoint returns 202 with
+  `settling: true`: the signal is in the workflow's history, so settlement
+  will still run, and the web app hides the resolve buttons (a second
+  signal would overwrite the first) and polls until the market reads
+  resolved. Amended 2026-12-13, after a slow worker made a resolution
+  that succeeded look like an error.
 - The inline trading guard stays: trading past `closes_at` is refused
   by the order transaction itself, so even with no worker running the
   money is safe. Only the display transition and events wait for the

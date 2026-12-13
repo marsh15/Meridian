@@ -6,12 +6,13 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import text
 
 from app.db import engine
+from tests.helpers import creator_post
 
 FUTURE = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
 
 
 async def _create_market(client, yes=50):
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will the phase 4 reads pass by October 2026?",
         "category": "Tech", "closesAt": FUTURE,
         "description": "d", "resolution": "r", "initialYes": yes,
@@ -48,7 +49,7 @@ async def test_candles_bucket_prices_and_volume(client, alice):
     assert candles == sorted(candles, key=lambda c: c["t"])
 
     # the resolution marker lands when the market resolves
-    res = await client.post(f"/api/markets/{m['slug']}/resolve", json={"outcome": "yes"})
+    res = await creator_post(f"/api/markets/{m['slug']}/resolve", json={"outcome": "yes"})
     assert res.status_code == 200
     r = await client.get(f"/api/markets/{m['slug']}/candles?range=1h")
     kinds = [mk["kind"] for mk in r.json()["markers"]]

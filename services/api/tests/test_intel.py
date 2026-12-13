@@ -15,6 +15,7 @@ from app.intel import explain as explain_mod
 from app.intel.provider import LLMError, _extract_json
 from app.intel.rerank import rerank
 from app.intel.retrieval import RawSource
+from tests.helpers import creator_post
 
 
 def _src(title, publisher="Reuters", days_old=1, url=None):
@@ -93,7 +94,7 @@ async def test_brief_generation_binds_real_citations(client, alice, monkeypatch)
     calls = _patch_pipeline(monkeypatch, briefs_mod, GOOD_BRIEF, sources)
     monkeypatch.setattr(settings, "llm_base_url", "http://stub:1/v1")
 
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will the Fed cut rates before July amid cooling inflation?",
         "category": "Economics", "closesAt": "2099-01-01", "initialYes": 60,
     })
@@ -126,7 +127,7 @@ async def test_brief_generation_binds_real_citations(client, alice, monkeypatch)
 async def test_brief_rejects_invalid_model_output(client, alice, monkeypatch, model_output):
     _patch_pipeline(monkeypatch, briefs_mod, model_output, [])
     monkeypatch.setattr(settings, "llm_base_url", "http://stub:1/v1")
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will this broken model output get rejected cleanly?",
         "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
     })
@@ -137,7 +138,7 @@ async def test_brief_rejects_invalid_model_output(client, alice, monkeypatch, mo
 
 async def test_brief_503_without_llm(client, alice):
     # settings default LLM_BASE_URL="" in tests
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will briefs fail cleanly without any LLM configured?",
         "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
     })
@@ -153,7 +154,7 @@ async def test_brief_rate_limited(client, alice, fake_redis, monkeypatch):
     _patch_pipeline(monkeypatch, briefs_mod, GOOD_BRIEF, [])
     monkeypatch.setattr(settings, "llm_base_url", "http://stub:1/v1")
     monkeypatch.setattr(settings, "intel_requests_per_hour", 1)
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Is the intel endpoint itself rate limited per user?",
         "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
     })
@@ -181,7 +182,7 @@ async def test_explain_uses_window_data_and_caches(client, alice, monkeypatch):
     calls = _patch_pipeline(monkeypatch, explain_mod, GOOD_EXPLAIN, sources)
     monkeypatch.setattr(settings, "llm_base_url", "http://stub:1/v1")
 
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will the explain endpoint ground itself in real trades?",
         "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
     })
@@ -228,7 +229,7 @@ async def test_candles_carry_event_timeline_markers(client, alice):
 
     from app.db import engine
 
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Do sharp moves and large trades land on the chart?",
         "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
     })

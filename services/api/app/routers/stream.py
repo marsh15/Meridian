@@ -3,8 +3,8 @@
 Ticks originate as pg_notify inside the trade/resolve transaction and are
 delivered by Postgres on commit, so a rolled-back trade never reaches the
 stream. Delivery to clients goes through the process-wide Redis fan-out
-hub when Redis is available (one Postgres LISTEN per process); otherwise
-each client falls back to its own Postgres LISTEN connection. A comment
+hub: with Redis via a pubsub, without it via an in-memory queue fed by the
+hub's single shared Postgres LISTEN connection. A comment
 heartbeat every 15 s keeps proxies from closing idle connections.
 """
 
@@ -13,12 +13,10 @@ import contextlib
 import json
 from collections.abc import AsyncIterator
 
-import asyncpg
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy import text
 
-from app.config import settings
 from app.db import SessionFactory
 from app.fanout import tick_hub
 from app.views import market_status
@@ -33,6 +31,9 @@ HEADERS = {
     "Connection": "keep-alive",
     "X-Accel-Buffering": "no",
 }
+
+
+PING_S = 15.0
 
 
 def _sse(data: dict) -> str:
@@ -77,7 +78,7 @@ async def _tick_stream(slug: str | None) -> AsyncIterator[str]:
             while True:
                 try:
                     msg = await pubsub.get_message(
-                        ignore_subscribe_messages=True, timeout=15.0
+                        ignore_subscribe_messages=True, timeout=PING_S
                     )
                 except Exception:
                     # broken pubsub (redis restart mid-stream): end the
@@ -96,31 +97,36 @@ async def _tick_stream(slug: str | None) -> AsyncIterator[str]:
                 await pubsub.aclose()
         return
 
-    # fallback: no Redis — one dedicated Postgres LISTEN per client
-    conn = await asyncpg.connect(settings.asyncpg_dsn)
-    queue: asyncio.Queue[str] = asyncio.Queue()
-    loop = asyncio.get_running_loop()
-
-    def on_notify(_conn, _pid, _channel, payload: str) -> None:
-        loop.call_soon_threadsafe(queue.put_nowait, payload)
-
-    await conn.add_listener("market_ticks", on_notify)
+    # no Redis: one shared Postgres LISTEN per process (TickHub) fans out to
+    # a queue per client — connections never scale with browsers
+    queue = tick_hub.subscribe_local()
+    tick_hub.active_streams += 1
     try:
+        try:
+            await tick_hub.wait_local_ready()
+        except TimeoutError:
+            # The database listener is not ready; let EventSource retry.
+            return
         if slug is not None:
             snapshot = await _market_snapshot(slug)
             if snapshot is not None:
                 yield _sse(snapshot)
         while True:
             try:
-                payload = await asyncio.wait_for(queue.get(), timeout=15.0)
+                payload = await asyncio.wait_for(queue.get(), timeout=PING_S)
             except TimeoutError:
                 yield ": ping\n\n"
                 continue
+            if payload is None:
+                # upstream LISTEN dropped (or hub stopping): end the stream so
+                # the browser's EventSource reconnects and re-snapshots
+                return
             data = json.loads(payload)
             if slug is None or data.get("slug") == slug:
                 yield _sse(data)
     finally:
-        await conn.close()
+        tick_hub.active_streams -= 1
+        tick_hub.unsubscribe_local(queue)
 
 
 @router.get("/stream")

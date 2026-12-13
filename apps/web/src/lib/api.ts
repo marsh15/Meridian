@@ -4,6 +4,7 @@ import {
   CreateMarketResponseSchema,
   ExplanationPageSchema,
   HistoryPageSchema,
+  IntelStatusSchema,
   LeaderboardEntrySchema,
   MarketCardSchema,
   MarketDetailSchema,
@@ -96,6 +97,8 @@ export const api = {
     req(`/api/markets/${slug}/brief`, (raw) => BriefPageSchema.parse(raw), {
       method: "POST",
     }),
+  intelStatus: () =>
+    req("/api/intel/status", (raw) => IntelStatusSchema.parse(raw)),
   explainMove: (slug: string, range: string) =>
     req(
       `/api/markets/${slug}/explain?range=${range}`,

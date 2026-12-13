@@ -17,11 +17,13 @@ import RecentTrades from "@/components/RecentTrades";
 import MarketCard from "@/components/MarketCard";
 import BriefCard from "@/components/BriefCard";
 import ExplainPanel from "@/components/ExplainPanel";
+import { useIntelStatus } from "@/hooks/useIntelStatus";
 
 export default function MarketDetail() {
   const params = useParams<{ slug: string }>();
   const slug = params?.slug ?? null;
   const qc = useQueryClient();
+  const intelConfigured = useIntelStatus();
   const [status, setStatus] = useState<"loading" | "ready" | "missing">("loading");
   const [toast, setToastState] = useState<{ msg: string; isError: boolean } | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -176,7 +178,7 @@ export default function MarketDetail() {
             )}
           </div>
 
-          <BriefCard slug={market.slug} />
+          {intelConfigured && <BriefCard slug={market.slug} />}
 
           <RecentTrades market={market} />
 
@@ -243,6 +245,7 @@ function ChartCard({ market }: { market: MarketDetail }) {
   // server-bucketed OHLCV per range; ticks patch the last candle live
   // (market.price is kept fresh by the SSE stream) instead of refetching
   const [range, setRange] = useState<ChartRangeId>("1d");
+  const intelConfigured = useIntelStatus();
 
   // own query key (not under ["market", slug]): tick-driven invalidations
   // must not refetch three date_bin aggregations; keepPreviousData so a
@@ -298,10 +301,13 @@ function ChartCard({ market }: { market: MarketDetail }) {
         resolvedOutcome={market.outcome}
         emptyMessage={isPending ? "Loading chart…" : "No trades in this window yet."}
       />
-      <ExplainPanel slug={market.slug} range={range} />
+      {intelConfigured && <ExplainPanel slug={market.slug} range={range} />}
     </div>
   );
 }
+
+const SETTLE_POLL_MS = 1000;
+const SETTLE_POLL_LIMIT = 60;
 
 function ResolveCard({
   slug,
@@ -313,14 +319,37 @@ function ResolveCard({
   setToast: (msg: string, isError?: boolean) => void;
 }) {
   const [confirming, setConfirming] = useState<"yes" | "no" | null>(null);
+  const [settling, setSettling] = useState(false);
   const { refreshUser } = useAuth();
+
+  async function finish(outcome: "yes" | "no") {
+    setToast(`Market resolved ${outcome.toUpperCase()}`);
+    await refreshUser();
+    onDone();
+  }
 
   async function resolve(outcome: "yes" | "no") {
     try {
-      await api.resolve(slug, outcome);
-      setToast(`Market resolved ${outcome.toUpperCase()}`);
-      await refreshUser();
-      onDone();
+      const res = await api.resolve(slug, outcome);
+      if (!res.settling) {
+        await finish(outcome);
+        return;
+      }
+      // 202: the outcome is recorded durably but the worker hasn't confirmed
+      // yet. Don't offer the buttons again (a second signal would overwrite
+      // the first); poll until the market reads resolved.
+      setConfirming(null);
+      setSettling(true);
+      setToast("Resolution submitted. Settlement is finishing…");
+      for (let i = 0; i < SETTLE_POLL_LIMIT; i++) {
+        await new Promise((r) => setTimeout(r, SETTLE_POLL_MS));
+        const { market } = await api.market(slug).catch(() => ({ market: null }));
+        if (market?.status === "resolved") {
+          await finish(outcome);
+          return;
+        }
+      }
+      setToast("Settlement is taking longer than usual. Refresh in a minute.", true);
     } catch (err) {
       setToast(err instanceof Error ? err.message : "Request failed", true);
     }
@@ -329,7 +358,11 @@ function ResolveCard({
   return (
     <div className="card stats-card resolve-card">
       <div className="label card-label">Creator tools</div>
-      {confirming ? (
+      {settling ? (
+        <p className="resolve-q">
+          Settling… this market will resolve shortly.
+        </p>
+      ) : confirming ? (
         <>
           <p className="resolve-q">
             Pay $1 per <b>{confirming === "yes" ? "YES" : "NO"}</b> share and

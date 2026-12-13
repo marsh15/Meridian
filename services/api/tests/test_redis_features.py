@@ -8,6 +8,7 @@ covered implicitly by every other test file, which runs with REDIS_URL=''.
 from sqlalchemy import text
 
 from app.config import settings
+from tests.helpers import creator_post
 
 # ------------------------------- rate limits --------------------------------
 
@@ -16,7 +17,7 @@ async def test_order_rate_limit_returns_429_with_retry_after(
     client, alice, fake_redis, monkeypatch
 ):
     monkeypatch.setattr(settings, "orders_per_minute", 2)
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will the order rate limiter fire predictably?",
         "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
     })
@@ -39,7 +40,7 @@ async def test_order_rate_limit_returns_429_with_retry_after(
 
 async def test_order_rate_limit_is_per_user(client, alice, fake_redis, monkeypatch):
     monkeypatch.setattr(settings, "orders_per_minute", 1)
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Do rate limit scopes stay independent of each other?",
         "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
     })
@@ -90,7 +91,7 @@ async def test_markets_list_roundtrips_through_cache(client, alice, fake_redis):
 
     # with the key gone the list rebuilds from Postgres
     await fake_redis.delete("cache:markets:v1")
-    created = await client.post("/api/markets", json={
+    created = await creator_post("/api/markets", json={
         "question": "Does a cache miss rebuild the market list?",
         "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
     })
@@ -106,7 +107,7 @@ async def test_create_market_purges_the_list_cache(client, alice, fake_redis):
     await client.get("/api/markets")
     assert await fake_redis.get("cache:markets:v1") is not None
 
-    created = await client.post("/api/markets", json={
+    created = await creator_post("/api/markets", json={
         "question": "Does creating a market purge the cached list?",
         "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
     })
@@ -119,7 +120,7 @@ async def test_create_market_purges_the_list_cache(client, alice, fake_redis):
 async def test_cache_disabled_without_redis(client, alice):
     # REDIS_URL="" in this suite → create, then immediately list: no cache
     # layer in the path, the new market shows up on the very next read
-    created = await client.post("/api/markets", json={
+    created = await creator_post("/api/markets", json={
         "question": "Does the list bypass the cache without redis?",
         "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
     })

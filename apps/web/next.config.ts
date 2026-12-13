@@ -11,8 +11,10 @@ const nextConfig: NextConfig = {
   async rewrites() {
     // API + SSE live on the FastAPI service in dev and behind the same
     // origin in prod deployments — no CORS in the browser's path.
-    // Evaluated at server start (rewrites is async), which is why the
-    // deploy entrypoint exports MERIDIAN_API_URL before node boots.
+    // Rewrites are resolved by `next build` and baked into the output, so
+    // MERIDIAN_API_URL must be set when building (or running `next dev`);
+    // setting it when a built server starts has no effect. The default is
+    // the API loopback the single-container image binds.
     const api = process.env.MERIDIAN_API_URL ?? "http://127.0.0.1:8393";
     return [{ source: "/api/:path*", destination: `${api}/api/:path*` }];
   },

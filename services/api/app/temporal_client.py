@@ -33,7 +33,12 @@ async def _get_client() -> Client:
 
 
 class SettlementUnavailable(RuntimeError):
-    """The worker did not confirm settlement in time."""
+    """The resolution could not be handed to the lifecycle workflow."""
+
+
+class SettlementPending(RuntimeError):
+    """The signal was delivered (so settlement is durable and will run), but
+    the worker had not confirmed it within CONFIRM_TIMEOUT_S."""
 
 
 async def request_resolution(market: dict, outcome: str) -> None:
@@ -68,6 +73,7 @@ async def request_resolution(market: dict, outcome: str) -> None:
         if status == "resolved":
             return
         await asyncio.sleep(0.1)
-    raise SettlementUnavailable(
-        "Settlement did not confirm in time — the lifecycle worker may be down."
-    )
+    # The signal is recorded in the workflow's history, so the worker will
+    # settle the market whenever it gets to it (even after a restart). Slow is
+    # not failed: tell the caller it is pending rather than reporting an error.
+    raise SettlementPending("Resolution submitted; settlement is still finishing.")

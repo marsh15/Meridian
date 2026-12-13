@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db import SessionFactory
+from app.outbox_cleanup import purge_published
 from app.telemetry import setup_telemetry
 
 log = logging.getLogger("meridian.relay")
@@ -26,6 +27,7 @@ TOPIC_MARKETS = "exchange.market-events"
 BATCH = 200
 IDLE_SLEEP = 0.25
 LAG_INTERVAL = 2.0
+PURGE_INTERVAL = 600.0
 
 _MARKET_EVENTS = {"MarketCreated", "MarketResolved", "MarketClosed"}
 
@@ -178,6 +180,7 @@ async def main() -> None:
     log.info("relay started → %s", settings.kafka_bootstrap_servers)
     total = 0
     last_lag = 0.0
+    last_purge = 0.0
     backoff = 1.0
     try:
         while True:
@@ -189,6 +192,11 @@ async def main() -> None:
                 if monotonic() - last_lag >= LAG_INTERVAL:
                     await measure_lag()
                     last_lag = monotonic()
+                if monotonic() - last_purge >= PURGE_INTERVAL:
+                    last_purge = monotonic()
+                    purged = await purge_published()
+                    if purged:
+                        log.info("purged %d published outbox rows past retention", purged)
                 if n == 0:
                     await asyncio.sleep(IDLE_SLEEP)
             except Exception:

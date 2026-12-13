@@ -8,12 +8,13 @@ from datetime import UTC, datetime, timedelta
 import asyncpg
 
 from app.config import settings
+from tests.helpers import creator_post
 
 FUTURE = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
 
 
 async def _create_market(client, question="Will the test suite pass by October 2026?", yes=50):
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": question, "category": "Tech", "closesAt": FUTURE,
         "description": "d", "resolution": "r", "initialYes": yes,
     })
@@ -156,7 +157,7 @@ async def test_resolution_pays_winners_exact_dollars(client, alice, bob, user_cl
     forbidden = await cb.post(f"/api/markets/{m['slug']}/resolve", json={"outcome": "yes"})
     assert forbidden.status_code == 403
 
-    res = await ca.post(f"/api/markets/{m['slug']}/resolve", json={"outcome": "yes"})
+    res = await creator_post(f"/api/markets/{m['slug']}/resolve", json={"outcome": "yes"})
     assert res.status_code == 200
     assert res.json()["market"]["price"] == 100
 

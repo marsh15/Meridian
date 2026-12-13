@@ -16,7 +16,7 @@ from decimal import Decimal
 from time import perf_counter
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -138,6 +138,10 @@ async def list_markets(session: AsyncSession = Depends(get_session)) -> dict:
     return payload
 
 
+MAX_DESCRIPTION_LEN = 2000
+MAX_RESOLUTION_LEN = 2000
+
+
 class CreateMarketBody(BaseModel):
     question: str | None = None
     category: str | None = None
@@ -158,8 +162,14 @@ async def create_market(
     if not (10 <= len(q) <= 240):
         raise HTTPException(400, "Question must be 10–240 characters.")
     cat = (body.category or "").strip()
-    if not cat or len(cat) > 40:
-        raise HTTPException(400, "Category is required.")
+    if cat not in CATEGORIES:
+        raise HTTPException(400, f"Category must be one of: {', '.join(CATEGORIES)}.")
+    descr = (body.description or "").strip()
+    if len(descr) > MAX_DESCRIPTION_LEN:
+        raise HTTPException(400, f"Description too long (max {MAX_DESCRIPTION_LEN}).")
+    res_rules = (body.resolution or "").strip()
+    if len(res_rules) > MAX_RESOLUTION_LEN:
+        raise HTTPException(400, f"Resolution rules too long (max {MAX_RESOLUTION_LEN}).")
     if not body.closesAt or not re.match(r"^\d{4}-\d{2}-\d{2}$", body.closesAt):
         raise HTTPException(400, "A valid close date is required.")
     try:
@@ -195,8 +205,7 @@ async def create_market(
                         ),
                         {
                             "slug": slug, "ticker": ticker, "q": q, "cat": cat,
-                            "descr": (body.description or "").strip(),
-                            "res": (body.resolution or "").strip(),
+                            "descr": descr, "res": res_rules,
                             "close": close, "creator": user["id"], "qy": q_yes, "qn": q_no,
                         },
                     )
@@ -528,6 +537,11 @@ async def place_order(
         if row is None:
             raise HTTPException(404, "Market not found.")
         m = row._mapping
+        # A market's author sets the resolution rules and resolves it — they
+        # must not also trade it (that would let them front-run their own
+        # call). Checked before the idempotency insert so no key is consumed.
+        if m["creator_id"] is not None and m["creator_id"] == user["id"]:
+            raise HTTPException(403, "You created this market, so you can't trade on it.")
 
         # Idempotency replay first — before the status checks. Retries
         # cluster exactly around market close/resolution, and a replayed
@@ -732,6 +746,7 @@ class ResolveBody(BaseModel):
 @router.post("/markets/{slug}/resolve")
 async def resolve_market(
     slug: str,
+    response: Response,
     body: ResolveBody | None = None,
     user: dict = Depends(require_user),
     session: AsyncSession = Depends(get_session),
@@ -754,10 +769,19 @@ async def resolve_market(
     if settings.settlement_mode == "temporal":
         from temporalio.service import RPCError
 
-        from app.temporal_client import SettlementUnavailable, request_resolution
+        from app.temporal_client import (
+            SettlementPending,
+            SettlementUnavailable,
+            request_resolution,
+        )
 
         try:
             await request_resolution(m, body.outcome)
+        except SettlementPending:
+            # accepted, not failed: the workflow holds the signal durably
+            fresh = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
+            response.status_code = 202
+            return {"market": market_view(fresh), "settling": True}
         except SettlementUnavailable as err:
             raise HTTPException(503, str(err)) from err
         except (RPCError, OSError) as err:

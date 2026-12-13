@@ -1,5 +1,28 @@
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _normalize_ssl_params(dsn: str) -> str:
+    """libpq-style `sslmode=` / Aiven's `ssl-mode=` → asyncpg's `ssl=`.
+
+    asyncpg (via SQLAlchemy) rejects the libpq spellings as unknown connect
+    kwargs, so a provider URI pasted as-is must be rewritten. Only the query
+    string is touched; an explicit `ssl=` wins over a libpq spelling."""
+    parts = urlsplit(dsn)
+    if not parts.query:
+        return dsn
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    explicit = any(k == "ssl" for k, _ in pairs)
+    out: list[tuple[str, str]] = []
+    for k, v in pairs:
+        if k in ("sslmode", "ssl-mode"):
+            if explicit:
+                continue
+            k = "ssl"
+        out.append((k, v))
+    return urlunsplit(parts._replace(query=urlencode(out, safe="/:@")))
 
 
 class Settings(BaseSettings):
@@ -10,15 +33,15 @@ class Settings(BaseSettings):
     @field_validator("database_url", mode="before")
     @classmethod
     def _normalize_dsn(cls, v: str) -> str:
-        # platforms hand out postgres:// or postgresql:// DSNs (fly postgres
-        # attach, Heroku, Render); the engine wants the asyncpg dialect
+        # platforms hand out postgres:// or postgresql:// DSNs (Aiven, Heroku,
+        # Render); the engine wants the asyncpg dialect
         if not isinstance(v, str):
             return v
         if v.startswith("postgres://"):
             v = "postgresql://" + v[len("postgres://"):]
         if v.startswith("postgresql://"):
             v = "postgresql+asyncpg://" + v[len("postgresql://"):]
-        return v
+        return _normalize_ssl_params(v)
 
     session_cookie: str = "meridian_session"
     session_max_age: int = 60 * 60 * 24 * 30
@@ -50,10 +73,14 @@ class Settings(BaseSettings):
     # account resets sell back positions and mint the difference — keep the
     # endpoint from being hammered
     account_resets_per_hour: int = 5
-    # Trust Fly-Client-IP / X-Forwarded-For for rate limiting only when every
-    # request arrives through a proxy we control that sets them (Fly does).
+    # Trust X-Forwarded-For for rate limiting only when every request arrives
+    # through a proxy we control that appends to it (Render's does).
     # Otherwise any client could spoof a fresh IP per request.
     trust_proxy_headers: bool = False
+    # How many proxies in front of us append to X-Forwarded-For. The client
+    # IP is the Nth entry from the RIGHT (entries further left are
+    # client-supplied and spoofable). 1 = a single trusted proxy/load balancer.
+    trusted_proxy_hops: int = 1
     # OTLP endpoint (compose publishes the collector on host port 4319) —
     # empty disables telemetry
     otlp_endpoint: str = ""
@@ -66,6 +93,21 @@ class Settings(BaseSettings):
     llm_timeout_s: float = 60.0
     intel_cache_hours: float = 12.0
     intel_requests_per_hour: int = 6
+    # outbox_events retention: published rows older than this are deleted in
+    # batches (by the relay, or the API's own cleanup task when no relay runs)
+    outbox_retention_days: float = 7.0
+    outbox_cleanup_batch: int = 1000
+    # rows never published (no relay deployed) older than this are dropped by
+    # the API cleanup task only; 0 disables. Keep it well above any relay outage.
+    outbox_unpublished_retention_days: float = 0.0
+    # periodic cleanup inside the API process (Render runs no relay); safe to
+    # leave on with a relay too — both only delete already-published rows
+    outbox_cleanup_enabled: bool = True
+    outbox_cleanup_interval_s: float = 3600.0
+
+    @property
+    def llm_configured(self) -> bool:
+        return bool(self.llm_base_url)
 
     @property
     def asyncpg_dsn(self) -> str:

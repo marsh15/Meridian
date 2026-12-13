@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
@@ -7,6 +9,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.fanout import tick_hub
+from app.outbox_cleanup import cleanup_loop
 from app.redis import close_redis
 from app.routers import auth, intel, ledger, markets, stream, users
 from app.telemetry import setup_telemetry
@@ -17,7 +20,13 @@ async def lifespan(_app: FastAPI):
     # one pg LISTEN → Redis PUBLISH bridge per process; SSE clients
     # subscribe to Redis instead of holding Postgres connections (ADR 0009)
     await tick_hub.start()
+    # bounded outbox even when no relay runs (Render): purge published rows
+    cleanup = asyncio.create_task(cleanup_loop()) if settings.outbox_cleanup_enabled else None
     yield
+    if cleanup is not None:
+        cleanup.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await cleanup
     await tick_hub.stop()
     await close_redis()
 

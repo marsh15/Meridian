@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import text
 
 from app.db import engine
+from tests.helpers import creator_post
 
 FUTURE = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
 
@@ -15,7 +16,7 @@ BUY = {"side": "yes", "action": "buy", "dollarsCents": 2_500}
 
 
 async def _create_market(client, yes=50):
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will the idempotency tests pass by October 2026?",
         "category": "Tech", "closesAt": FUTURE,
         "description": "d", "resolution": "r", "initialYes": yes,

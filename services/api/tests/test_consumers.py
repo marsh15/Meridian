@@ -10,6 +10,7 @@ from sqlalchemy import text
 from app.db import SessionFactory, engine
 from consumers import analytics, candles, volume
 from relay.main import build_message
+from tests.helpers import creator_post
 
 FUTURE = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
 
@@ -54,7 +55,7 @@ async def _candles(market_id):
 
 
 async def test_candles_build_ohlcv_and_deduplicate(client, alice):
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will the candle tests pass by October 2026?",
         "category": "Tech", "closesAt": FUTURE,
         "description": "d", "resolution": "r", "initialYes": 50,
@@ -86,14 +87,14 @@ async def test_candles_build_ohlcv_and_deduplicate(client, alice):
 
 
 async def test_resolution_closes_the_final_candle(client, alice):
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will the resolved-candle test pass by October 2026?",
         "category": "Tech", "closesAt": FUTURE,
         "description": "d", "resolution": "r", "initialYes": 50,
     })
     slug = r.json()["market"]["slug"]
     await _trade(client, slug, 10)
-    res = await client.post(f"/api/markets/{slug}/resolve", json={"outcome": "yes"})
+    res = await creator_post(f"/api/markets/{slug}/resolve", json={"outcome": "yes"})
     assert res.status_code == 200
 
     events = await _events_for(client, slug)
@@ -111,7 +112,7 @@ async def test_resolution_closes_the_final_candle(client, alice):
 
 
 async def test_volume_projector_tracks_lifecycle(client, alice):
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will the volume tests pass by October 2026?",
         "category": "Tech", "closesAt": FUTURE,
         "description": "d", "resolution": "r", "initialYes": 50,
@@ -144,7 +145,7 @@ async def test_volume_projector_tracks_lifecycle(client, alice):
     from app.market_lifecycle import close_market
 
     assert await close_market(mid) is True
-    res = await client.post(f"/api/markets/{slug}/resolve", json={"outcome": "no"})
+    res = await creator_post(f"/api/markets/{slug}/resolve", json={"outcome": "no"})
     assert res.status_code == 200
 
     events = await _events_for(client, slug)
@@ -160,7 +161,7 @@ async def test_volume_projector_tracks_lifecycle(client, alice):
 
 
 async def test_analytics_facts_are_idempotent(client, alice):
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will the analytics tests pass by October 2026?",
         "category": "Tech", "closesAt": FUTURE,
         "description": "d", "resolution": "r", "initialYes": 50,

@@ -59,6 +59,24 @@ async def _set_session_cookie(response: JSONResponse, user_id: int, session: Asy
     )
 
 
+MAX_PASSWORD_LEN = 128
+
+
+async def _name_taken(session: AsyncSession, name: str) -> bool:
+    row = await session.execute(
+        text("SELECT 1 FROM users WHERE lower(display_name) = lower(:n)"), {"n": name}
+    )
+    return row.first() is not None
+
+
+async def _free_display_name(session: AsyncSession, base: str) -> str:
+    name, n = base, 1
+    while await _name_taken(session, name):
+        n += 1
+        name = f"{base[: 40 - len(str(n)) - 1]} {n}"
+    return name
+
+
 class SignupBody(BaseModel):
     email: str | None = None
     password: str | None = None
@@ -77,7 +95,10 @@ async def signup(
         raise HTTPException(400, "A valid email is required.")
     if not body.password or len(body.password) < 6:
         raise HTTPException(400, "Password must be at least 6 characters.")
-    name = (body.displayName or "").strip() or email.split("@")[0]
+    if len(body.password) > MAX_PASSWORD_LEN:
+        raise HTTPException(400, f"Password too long (max {MAX_PASSWORD_LEN}).")
+    chosen = (body.displayName or "").strip()
+    name = chosen or email.split("@")[0][:40]
     if len(name) > 40:
         raise HTTPException(400, "Display name too long (max 40).")
 
@@ -87,6 +108,11 @@ async def signup(
         exists = await session.execute(text("SELECT 1 FROM users WHERE email = :e"), {"e": email})
         if exists.first():
             raise HTTPException(409, "That email is already registered.")
+        if not chosen:
+            # derived from the email: never fail a signup over a collision
+            name = await _free_display_name(session, name)
+        elif await _name_taken(session, name):
+            raise HTTPException(409, "That display name is already taken.")
         try:
             row = (
                 await session.execute(
@@ -98,7 +124,9 @@ async def signup(
                 )
             ).first()
         except IntegrityError as err:
-            # concurrent signup with the same email won the unique race
+            # concurrent signup with the same email / name won the unique race
+            if "display_name" in str(err):
+                raise HTTPException(409, "That display name is already taken.") from err
             raise HTTPException(409, "That email is already registered.") from err
         await ledger.post_mint(
             session, row.id, int(row.balance_cents), "signup bonus"
@@ -131,7 +159,12 @@ async def login(
         # dummy hash when the user doesn't exist, so the response neither
         # stalls the event loop nor reveals account existence by timing
         stored = user["password_hash"] if user is not None else _DUMMY_HASH
-        ok = await asyncio.to_thread(verify_password, body.password or "", stored)
+        # an oversized password can never match (signup caps it); don't feed
+        # megabytes to scrypt
+        attempt = body.password or ""
+        if len(attempt) > MAX_PASSWORD_LEN:
+            attempt = ""
+        ok = await asyncio.to_thread(verify_password, attempt, stored)
         if user is None or user["is_house"] or not ok:
             raise HTTPException(401, "Wrong email or password.")
         resp = JSONResponse({"user": user_payload(user)})

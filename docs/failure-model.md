@@ -177,8 +177,9 @@ through the outbox, not parked in a queue.
 | Kafka down | Relay cycle fails, rows stay unpublished | Kafka restart; relay drains backlog |
 | Worker dies mid-settlement | Activity retry or workflow continues after restart | Temporal (durable execution) |
 | Temporal down | Resolve endpoint returns 503; close timers pause | Temporal restart; timers resume where they left off |
+| Worker slow or down after the resolve signal | Resolve endpoint returns 202 `settling`; the UI polls | Worker (re)starts and settles from the durable signal |
 | Unbalanced ledger post attempted | `post_entries` raises, transaction aborts | Nobody needed; the DB trigger also guards commit |
-| Redis down / unset (ADR 0009) | Limits allow, markets list goes to Postgres, SSE falls back to per-client LISTEN | Nobody needed; every use fails open |
+| Redis down / unset (ADR 0009) | Rate limits use per-process counters, markets list goes to Postgres, SSE falls back to per-client LISTEN | Nobody needed; every use degrades safely |
 | Redis dies mid-SSE-stream | That stream ends | Browser EventSource reconnects (fallback or re-subscribe) |
 | Redis blip at API boot | Redis-backed features off | 5s retry cooldown re-enables without a restart |
 | Cache purge lost (Redis down at write time) | List may be ≤2s stale | TTL; bounded by construction |

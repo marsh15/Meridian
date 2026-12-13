@@ -19,12 +19,13 @@ from app.ledger import (
     post_entries,
     post_mint,
 )
+from tests.helpers import creator_post
 
 FUTURE = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
 
 
 async def _create_market(client, yes=50, question="Will the ledger tests pass by October 2026?"):
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": question, "category": "Tech", "closesAt": FUTURE,
         "description": "d", "resolution": "r", "initialYes": yes,
     })
@@ -102,7 +103,7 @@ async def test_resolution_payouts_post_and_reconcile(client, alice, bob, user_cl
     await _buy(ca, m["slug"], 100, side="yes")
     await _buy(cb, m["slug"], 100, side="no")
 
-    res = await ca.post(f"/api/markets/{m['slug']}/resolve", json={"outcome": "yes"})
+    res = await creator_post(f"/api/markets/{m['slug']}/resolve", json={"outcome": "yes"})
     assert res.status_code == 200, res.text
 
     rec = await _reconcile(client)
@@ -126,8 +127,8 @@ async def test_resolution_payouts_post_and_reconcile(client, alice, bob, user_cl
     # system account — a resolved market's escrow ends at exactly zero
     drain = 20_000 - sum(payout_rows)
     assert await _ledger_balance(KIND_MARKET_ESCROW, market_id=mid) == 0
-    # system carries -200k from the two signup mints plus the drain
-    assert await _ledger_balance(KIND_SYSTEM) == -200_000 + drain
+    # Alice, Bob, and the separate market creator each receive a signup mint.
+    assert await _ledger_balance(KIND_SYSTEM) == -300_000 + drain
 
 
 async def test_database_rejects_unbalanced_journal(client, alice):
@@ -163,7 +164,7 @@ async def test_database_rejects_unbalanced_journal(client, alice):
 async def test_resolution_funds_payout_above_trade_receipts(client, alice):
     market = await _create_market(client)
     await _buy(client, market["slug"], 10, side="yes")
-    response = await client.post(
+    response = await creator_post(
         f"/api/markets/{market['slug']}/resolve", json={"outcome": "yes"},
     )
     assert response.status_code == 200, response.text
@@ -174,7 +175,7 @@ async def test_resolution_funds_payout_above_trade_receipts(client, alice):
     assert await _ledger_balance(KIND_MARKET_ESCROW, market_id=market_id) == 0
     cash = await _ledger_balance(KIND_USER_CASH, user_id=alice["id"])
     assert cash > 100_000
-    assert await _ledger_balance(KIND_SYSTEM) == -cash
+    assert await _ledger_balance(KIND_SYSTEM) == -cash - 100_000  # creator's signup mint
 
 
 async def test_reset_accounts_mint_and_burn(client, alice):
@@ -196,7 +197,7 @@ async def test_leaderboard_and_portfolio_read_the_journal(client, alice, bob, us
     await _buy(cb, m["slug"], 25, side="no")
 
     board = (await client.get("/api/leaderboard")).json()["leaderboard"]
-    assert len(board) == 2
+    assert len(board) == 3  # includes the separate market creator
     a = next(x for x in board if x["trader"] == "Alice")
     b = next(x for x in board if x["trader"] == "Bob")
     assert a["cashCents"] == 100_000 - 5_000

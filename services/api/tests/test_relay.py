@@ -10,6 +10,7 @@ from sqlalchemy import text
 
 from app.db import engine
 from relay.main import TOPIC_MARKETS, TOPIC_TRADES, build_message, relay_once, topic_for
+from tests.helpers import creator_post
 
 FUTURE = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
 
@@ -31,7 +32,7 @@ def test_topic_routing():
 
 
 async def _setup_world(client):
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will the relay tests pass by October 2026?",
         "category": "Tech", "closesAt": FUTURE,
         "description": "d", "resolution": "r", "initialYes": 50,

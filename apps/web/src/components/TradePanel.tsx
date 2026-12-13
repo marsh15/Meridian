@@ -57,7 +57,7 @@ export default function TradePanel({
         setSellShares(0);
       }),
     },
-    tradable,
+    tradable && !market.isCreator,
   );
 
   const estimate = useMemo(() => {
@@ -106,6 +106,17 @@ export default function TradePanel({
       inFlight.current = false;
       setBusy(false);
     }
+  }
+
+  // creators resolve their market, so they can't also trade it (ADR 0002)
+  if (market.isCreator) {
+    return (
+      <div className="card trade-card">
+        <p className="fineprint" role="note">
+          You created this market, so you can&apos;t trade it.
+        </p>
+      </div>
+    );
   }
 
   return (

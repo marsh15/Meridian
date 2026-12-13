@@ -167,6 +167,9 @@ export const ExplanationSchema = z.object({
   generatedAt: z.string().optional(),
 });
 
+/* GET /api/intel/status: whether the LLM behind briefs/explanations is set up */
+export const IntelStatusSchema = z.object({ llmConfigured: z.boolean() });
+
 export const ExplanationPageSchema = z.object({ explanation: ExplanationSchema });
 
 export const LeaderboardEntrySchema = z.object({
@@ -275,6 +278,9 @@ export const CreateMarketResponseSchema = z.object({
 
 export const ResolveResponseSchema = z.object({
   market: MarketSummarySchema,
+  /* true on a 202: the outcome is recorded in the lifecycle workflow but the
+     worker hasn't confirmed settlement yet; poll the market until resolved */
+  settling: z.boolean().optional(),
 });
 
 export type User = z.infer<typeof UserSchema>;
@@ -296,6 +302,7 @@ export type CasePoint = z.infer<typeof CasePointSchema>;
 export type Catalyst = z.infer<typeof CatalystSchema>;
 export type Brief = z.infer<typeof BriefSchema>;
 export type Driver = z.infer<typeof DriverSchema>;
+export type IntelStatus = z.infer<typeof IntelStatusSchema>;
 export type Explanation = z.infer<typeof ExplanationSchema>;
 export type Fill = z.infer<typeof FillSchema>;
 export type OrderResponse = z.infer<typeof OrderResponseSchema>;

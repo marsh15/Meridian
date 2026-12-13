@@ -1,5 +1,6 @@
 import asyncio
 import os
+from urllib.parse import urlsplit
 
 # Must be set before any app import — engine + settings bind at import time.
 # TEST_DATABASE_URL lets CI point the suite at its own Postgres;
@@ -26,6 +27,13 @@ from alembic import command
 
 
 async def _create_test_db() -> None:
+    # This fixture destroys meridian_test. Never silently run it against a
+    # remote server, or when the configured URL names a different database.
+    parsed = urlsplit(TEST_DSN)
+    if parsed.path != "/meridian_test":
+        raise RuntimeError("TEST_DATABASE_URL must target the disposable meridian_test database")
+    if parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise RuntimeError("TEST_DATABASE_URL must point to a local disposable Postgres server")
     admin_dsn = TEST_DSN.replace("+asyncpg", "").rsplit("/", 1)[0] + "/postgres"
     admin = await asyncpg.connect(admin_dsn)
     try:
@@ -44,12 +52,18 @@ def _database():
 
 @pytest.fixture
 async def client():
+    from app import ratelimit
     from app.db import engine
     from app.main import app
 
+    ratelimit._local.clear()  # in-process limiter state is per-process, not per-test
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
 
+    from tests.helpers import reset_creators
+
+    ratelimit._local.clear()
+    await reset_creators()
     async with engine.begin() as conn:
         await conn.execute(
             text("TRUNCATE sessions, positions, trades, price_history, outbox_events, "

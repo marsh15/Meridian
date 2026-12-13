@@ -1,12 +1,16 @@
-"""Fixed-window rate limits backed by Redis (phase 5).
+"""Fixed-window rate limits: Redis when available, in-process otherwise.
 
 One INCR + EXPIRE per request per scope. Windows are aligned to wall-clock
 epochs (no per-key timers), so a burst at a window edge can admit up to
 2×limit across two adjacent windows — acceptable for abuse prevention, not
 a quota system. Every failure mode (Redis disabled, Redis down, command
-error) fails open: a limiter outage must never take the API down.
+error) fails open: a limiter outage must never take the API down. Without Redis (REDIS_URL
+empty or unreachable) an in-process fixed-window counter takes over: same
+limits, same 429 + Retry-After, but per-process — fine for a single-instance
+deploy, and bounded in memory (expired windows are pruned).
 """
 
+import threading
 import time
 
 from fastapi import Depends, HTTPException, Request
@@ -19,31 +23,63 @@ from app.deps import require_user
 
 def _client_ip(request: Request) -> str:
     # Proxy headers are only honest when every request passes through a
-    # proxy we control that sets/overwrites them (Fly does). Gated by
+    # proxy we control that appends to them (Render's does). Gated by
     # TRUST_PROXY_HEADERS — otherwise the socket peer is the only address a
     # client can't spoof per request.
-    if settings.trust_proxy_headers:
-        if fly := request.headers.get("fly-client-ip"):
-            return fly.strip()
-        if xff := request.headers.get("x-forwarded-for"):
-            return xff.split(",")[0].strip()
+    if settings.trust_proxy_headers and (xff := request.headers.get("x-forwarded-for")):
+        # Each proxy APPENDS the address it saw, so the leftmost entries
+        # are whatever the client chose to send. Count trusted hops from
+        # the right instead.
+        hops = [h.strip() for h in xff.split(",") if h.strip()]
+        if hops:
+            n = max(1, settings.trusted_proxy_hops)
+            return hops[max(0, len(hops) - n)]
     return request.client.host if request.client else "unknown"
 
 
+# ---- in-process fallback (no Redis) ----
+# key -> [window slug, count, window end]. Expired windows are dead weight,
+# so a sweep drops them once the table passes _SWEEP_AT; if it is still over
+# _MAX_KEYS afterwards (a flood of distinct IPs inside one window) the
+# oldest-inserted entries are evicted, so memory stays bounded.
+_local: dict[str, list[float]] = {}
+_local_lock = threading.Lock()
+_SWEEP_AT = 5_000
+_MAX_KEYS = 50_000
+
+
+def _local_hit(key: str, slug: int, window_end: float, now: float) -> int:
+    with _local_lock:
+        if len(_local) >= _SWEEP_AT:
+            for k in [k for k, v in _local.items() if v[2] <= now]:
+                del _local[k]
+            while len(_local) > _MAX_KEYS:
+                del _local[next(iter(_local))]
+        cur = _local.get(key)
+        if cur is not None and cur[0] == slug:
+            cur[1] += 1
+        else:
+            cur = _local[key] = [slug, 1, window_end]
+        return int(cur[1])
+
+
 async def _enforce(scope: str, key: str, limit: int, window: int) -> None:
-    r = await redis_mod.get_redis()
-    if r is None:
-        return
     now = time.time()
     slug = int(now // window)
-    redis_key = f"rl:{scope}:{key}:{slug}"
-    try:
-        # SET NX carries the TTL atomically with the counter's creation —
-        # a crash between INCR and EXPIRE can never leave a timeless key
-        created = await r.set(redis_key, 1, ex=window + 1, nx=True)
-        count = 1 if created else await r.incr(redis_key)
-    except Exception:
-        return
+    count: int | None = None
+    r = await redis_mod.get_redis()
+    if r is not None:
+        redis_key = f"rl:{scope}:{key}:{slug}"
+        try:
+            # SET NX carries the TTL atomically with the counter's creation —
+            # a crash between INCR and EXPIRE can never leave a timeless key
+            created = await r.set(redis_key, 1, ex=window + 1, nx=True)
+            count = 1 if created else await r.incr(redis_key)
+        except Exception:
+            count = None
+    if count is None:
+        # Redis disabled or failing: count in-process instead of failing open
+        count = _local_hit(f"{scope}:{key}", slug, (slug + 1) * window, now)
     if count > limit:
         metrics.ratelimit_rejections.add(1, {"scope": scope})
         retry = max(1, int(window - (now % window)) + 1)

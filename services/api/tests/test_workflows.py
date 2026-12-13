@@ -13,6 +13,7 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 from app.db import engine
+from tests.helpers import creator_post
 from worker import activities
 from worker.workflows import MarketLifecycleInput, MarketLifecycleWorkflow, workflow_id
 
@@ -27,7 +28,7 @@ async def env():
 
 
 async def _setup_market(client, alice) -> tuple[int, str, float]:
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will the workflow tests pass by October 2026?",
         "category": "Tech", "closesAt": FUTURE,
         "description": "d", "resolution": "r", "initialYes": 50,

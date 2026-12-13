@@ -242,7 +242,7 @@ async def seed_demo_activity(session) -> None:
     # replay trades on every open market so feeds and holders have named activity;
     # final AMM quantities are written back so prices stay consistent
     markets = (
-        await session.execute(text("SELECT id, q_yes, q_no FROM markets WHERE status = 'open' ORDER BY id"))
+        await session.execute(text("SELECT id, q_yes, q_no, creator_id FROM markets WHERE status = 'open' ORDER BY id"))
     ).mappings().all()
     for m in markets:
         # NUMERIC columns arrive as Decimal; the replay below is float math
@@ -252,7 +252,11 @@ async def seed_demo_activity(session) -> None:
         n_trades = 2 + rand.randrange(4)
 
         for _ in range(n_trades):
-            uid = ids[rand.randrange(len(ids))]
+            idx = rand.randrange(len(ids))
+            if ids[idx] == m["creator_id"]:
+                # creators can't trade their own markets
+                idx = (idx + 1) % len(ids)
+            uid = ids[idx]
             side = "no" if drift > 30 else "yes" if drift < -30 else ("yes" if rand.random() < 0.55 else "no")
             held = holdings.get((uid, side), 0.0)
             hours_ago = 2 + rand.random() * 70

@@ -1,58 +1,75 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 /**
- * Full happy path through the real UI, one serial flow:
- * signup → create market → buy YES → resolve YES (as creator).
+ * Full happy path through the real UI, one serial flow with two accounts
+ * (creators can't trade their own market, ADR 0002):
+ *   creator signs up → creates a market → sees the can't-trade notice
+ *   trader signs up → buys YES → sells it all → buys again
+ *   creator signs back in → resolves YES
+ *   trader signs back in → sees the settled balance
  * Runs against the live stack booted by the Playwright webServer
- * (repo-root `make dev`: Postgres + migrations + seed + API + web).
+ * (repo-root `make dev` in production-build mode: Postgres + migrations +
+ * seed + API + `next start`).
  */
 
 test.describe.configure({ mode: "serial" });
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const PASSWORD = "meridian-e2e"; // >= 6 chars
 
-test("signup, create a market, buy YES, and resolve it as the creator", async ({
+async function signUp(page: Page, name: string, email: string) {
+  await page.getByRole("banner").getByRole("button", { name: "Sign in" }).click();
+  const authTabs = page.getByRole("group", { name: "Authentication mode" });
+  await authTabs.getByRole("button", { name: "Create account" }).click();
+  await page.getByLabel("Display name").fill(name);
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  // the tab button is also named "Create account" — scope to the form
+  await page.locator("form").getByRole("button", { name: "Create account" }).click();
+  await expect(
+    page.getByRole("banner").getByRole("button", { name: "Sign out" }),
+  ).toBeVisible();
+  await expect(page.getByTitle("Virtual balance")).toContainText("$1,000.00");
+}
+
+async function signOut(page: Page) {
+  await page.getByRole("banner").getByRole("button", { name: "Sign out" }).click();
+  await expect(
+    page.getByRole("banner").getByRole("button", { name: "Sign in" }),
+  ).toBeVisible();
+}
+
+async function signIn(page: Page, email: string) {
+  await page.getByRole("banner").getByRole("button", { name: "Sign in" }).click();
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.locator("form").getByRole("button", { name: "Sign in" }).click();
+  await expect(
+    page.getByRole("banner").getByRole("button", { name: "Sign out" }),
+  ).toBeVisible();
+}
+
+test("a creator opens and resolves a market that a second user trades", async ({
   page,
 }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   const stamp = Date.now();
-  const email = `e2e-${stamp}@example.com`;
-  const password = "meridian-e2e"; // >= 6 chars
-  const displayName = "E2e Runner";
+  const creator = { name: `Creator ${stamp}`, email: `e2e-creator-${stamp}@example.com` };
+  const trader = { name: `Trader ${stamp}`, email: `e2e-trader-${stamp}@example.com` };
   const question = `Will the Meridian e2e run from ${stamp} finish green?`;
   // the create form takes YYYY-MM-DD and requires a date after today
   const closesAt = new Date(Date.now() + 90 * 86_400_000)
     .toISOString()
     .slice(0, 10);
+  let marketPath = "";
 
-  await test.step("sign up with a unique email via the auth modal", async () => {
+  await test.step("creator signs up via the auth modal", async () => {
     await page.goto("/");
-
-    await page
-      .getByRole("banner")
-      .getByRole("button", { name: "Sign in" })
-      .click();
-
-    const authTabs = page.getByRole("group", { name: "Authentication mode" });
-    await authTabs.getByRole("button", { name: "Create account" }).click();
-
-    await page.getByLabel("Display name").fill(displayName);
-    await page.getByLabel("Email").fill(email);
-    await page.getByLabel("Password").fill(password);
-    // the tab button is also named "Create account" — scope to the form
-    await page
-      .locator("form")
-      .getByRole("button", { name: "Create account" })
-      .click();
-
-    await expect(
-      page.getByRole("banner").getByRole("button", { name: "Sign out" }),
-    ).toBeVisible();
-    await expect(page.getByTitle("Virtual balance")).toContainText("$1,000.00");
+    await signUp(page, creator.name, creator.email);
   });
 
-  await test.step("create a market via the create-market modal", async () => {
+  await test.step("creator creates a market via the create-market modal", async () => {
     await page.getByRole("button", { name: "+ New market" }).click();
     await expect(
       page.getByRole("dialog", { name: "Create a market" }),
@@ -75,11 +92,24 @@ test("signup, create a market, buy YES, and resolve it as the creator", async ({
     await expect(
       page.getByRole("heading", { level: 1, name: question }),
     ).toBeVisible();
+    marketPath = new URL(page.url()).pathname;
   });
 
-  await test.step("reopen the market from the home grid via its card link", async () => {
-    await page.getByRole("link", { name: "All markets" }).click();
+  await test.step("creator can't trade their own market", async () => {
+    await expect(
+      page.getByText("You created this market, so you can't trade it"),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Buy Yes", exact: true }),
+    ).toHaveCount(0);
+    await expect(page.getByText("Creator tools")).toBeVisible();
+  });
 
+  await test.step("trader signs up and reopens the market from the home grid", async () => {
+    await signOut(page);
+    await signUp(page, trader.name, trader.email);
+
+    await page.getByRole("link", { name: "All markets" }).click();
     const card = page.getByRole("link", {
       name: new RegExp(escapeRegExp(question)),
     });
@@ -89,9 +119,10 @@ test("signup, create a market, buy YES, and resolve it as the creator", async ({
     await expect(
       page.getByRole("heading", { level: 1, name: question }),
     ).toBeVisible();
+    await expect(page.getByText("Creator tools")).toHaveCount(0);
   });
 
-  await test.step("buy $10 of YES on the market page", async () => {
+  await test.step("trader buys $10 of YES on the market page", async () => {
     await page.getByRole("button", { name: /^Yes \d+¢$/ }).click();
     await page.getByLabel("Trade amount in dollars").fill("10");
     await page
@@ -109,7 +140,7 @@ test("signup, create a market, buy YES, and resolve it as the creator", async ({
     await expect(page.getByText(/^YES$/)).toBeVisible();
   });
 
-  await test.step("sell the full fractional position using the trade panel", async () => {
+  await test.step("trader sells the full fractional position, then buys again", async () => {
     await page.getByRole("button", { name: "Sell", exact: true }).click();
     await page.locator(".trade-card").getByRole("button", { name: "All", exact: true }).click();
     await page.getByRole("button", { name: "Sell Yes", exact: true }).click();
@@ -123,7 +154,13 @@ test("signup, create a market, buy YES, and resolve it as the creator", async ({
     await expect(page.getByTitle("Virtual balance")).toContainText("$990.00");
   });
 
-  await test.step("resolve the market YES via the creator-tools card", async () => {
+  await test.step("creator signs back in and resolves the market YES", async () => {
+    await signOut(page);
+    await signIn(page, creator.email);
+    await page.goto(marketPath);
+    await expect(
+      page.getByRole("heading", { level: 1, name: question }),
+    ).toBeVisible();
     await expect(page.getByText("Creator tools")).toBeVisible();
 
     await page
@@ -137,15 +174,18 @@ test("signup, create a market, buy YES, and resolve it as the creator", async ({
       "Market resolved YES",
     );
     await expect(page.getByText("Resolved YES.")).toBeVisible();
+  });
+
+  await test.step("trader signs back in: market settled, balance paid out", async () => {
+    await signOut(page);
+    await signIn(page, trader.email);
+    await page.goto(marketPath);
+    await expect(page.getByText("Resolved YES.")).toBeVisible();
     // trading is over: the trade panel swaps its submit for a dead button
     await expect(
       page.getByRole("button", { name: "Market resolved" }),
     ).toBeDisabled();
-  });
 
-  await test.step("verify the settled balance and empty portfolio after reload", async () => {
-    await page.reload();
-    await expect(page.getByText("Resolved YES.")).toBeVisible();
     await page.getByRole("link", { name: "Portfolio", exact: true }).click();
     await expect(page.getByText("No open positions.")).toBeVisible();
     await expect(page.getByTitle("Virtual balance")).toContainText(/\$1,006\.\d{2}/);

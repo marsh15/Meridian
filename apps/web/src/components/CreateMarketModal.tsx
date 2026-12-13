@@ -26,7 +26,6 @@ export default function CreateMarketModal({ onClose }: { onClose: () => void }) 
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [category, setCategory] = useState(CATEGORIES[0]);
-  const [customCat, setCustomCat] = useState("");
   const [initialYes, setInitialYes] = useState(50);
   const { closing, close, dialogRef } = useModalLifecycle(onClose);
 
@@ -40,7 +39,7 @@ export default function CreateMarketModal({ onClose }: { onClose: () => void }) 
     try {
       const { market } = await api.createMarket({
         question: form.get("question"),
-        category: category === "__other__" ? customCat : category,
+        category,
         closesAt: form.get("closesAt"),
         description: form.get("description"),
         resolution: form.get("resolution"),
@@ -98,7 +97,6 @@ export default function CreateMarketModal({ onClose }: { onClose: () => void }) 
                 {CATEGORIES.map((c) => (
                   <option key={c}>{c}</option>
                 ))}
-                <option value="__other__">Other…</option>
               </select>
             </label>
             <label className="field">
@@ -106,19 +104,6 @@ export default function CreateMarketModal({ onClose }: { onClose: () => void }) 
               <input name="closesAt" type="date" required min={minDate} />
             </label>
           </div>
-
-          {category === "__other__" && (
-            <label className="field">
-              <span>Custom category</span>
-              <input
-                value={customCat}
-                onChange={(e) => setCustomCat(e.target.value)}
-                placeholder="e.g. Awards, Space, Local"
-                maxLength={40}
-                required
-              />
-            </label>
-          )}
 
           <label className="field">
             <span>Description</span>

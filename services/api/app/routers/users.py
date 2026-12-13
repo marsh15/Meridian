@@ -2,8 +2,9 @@
 
 Everything shown here is already public in the exchange (leaderboard P&L,
 recent trades, open positions appear in market holder lists); the page
-just assembles it per trader. Lookups resolve exact display names first,
-then slugified forms so URLs like /u/maya-chen work."""
+just assembles it per trader. House/demo traders (login-disabled accounts)
+appear on the leaderboard, so their profiles resolve too. Lookups resolve
+exact display names first, then slugified forms so URLs like /u/maya-chen work."""
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
@@ -34,7 +35,7 @@ async def _find_user(session: AsyncSession, name: str) -> dict | None:
     row = (
         await session.execute(
             text("SELECT id, display_name, created_at FROM users "
-                 "WHERE display_name ILIKE :n ESCAPE '\\' AND NOT is_house LIMIT 1"),
+                 "WHERE display_name ILIKE :n ESCAPE '\\' LIMIT 1"),
             {"n": _escape_like(name.replace("-", " "))},
         )
     ).first()
@@ -43,7 +44,7 @@ async def _find_user(session: AsyncSession, name: str) -> dict | None:
             await session.execute(
                 text("SELECT id, display_name, created_at FROM users "
                      "WHERE lower(regexp_replace(display_name, '[^a-zA-Z0-9]+', '-', 'g')) "
-                     "= lower(:n) AND NOT is_house LIMIT 1"),
+                     "= lower(:n) LIMIT 1"),
                 {"n": name},
             )
         ).first()

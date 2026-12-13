@@ -22,6 +22,7 @@ from app.db import SessionFactory, engine
 from consumers import analytics, candles, volume
 from consumers.common import pump_once
 from relay import main as relay_main
+from tests.helpers import creator_post
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 FUTURE = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
@@ -66,7 +67,7 @@ def _fresh_topics():
 
 
 async def test_outbox_through_kafka_into_read_models(client, alice, monkeypatch):
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will the live Kafka pipeline test pass by October 2026?",
         "category": "Tech", "closesAt": FUTURE,
         "description": "d", "resolution": "r", "initialYes": 50,

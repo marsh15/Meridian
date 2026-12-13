@@ -12,12 +12,13 @@ from sqlalchemy import text
 from app.config import settings
 from app.db import engine
 from app.market_lifecycle import LifecycleError, close_market, settle_market
+from tests.helpers import creator_post
 
 FUTURE = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
 
 
 async def _create_market(client, yes=50):
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will the lifecycle tests pass by October 2026?",
         "category": "Tech", "closesAt": FUTURE,
         "description": "d", "resolution": "r", "initialYes": yes,
@@ -77,7 +78,7 @@ async def test_closed_market_refuses_trading_and_resolves(client, alice):
     assert r.status_code == 400
     assert "has closed" in r.json()["error"]
 
-    res = await client.post(f"/api/markets/{m['slug']}/resolve", json={"outcome": "yes"})
+    res = await creator_post(f"/api/markets/{m['slug']}/resolve", json={"outcome": "yes"})
     assert res.status_code == 200, res.text
     assert res.json()["market"]["status"] == "resolved"
     assert res.json()["market"]["price"] == 100

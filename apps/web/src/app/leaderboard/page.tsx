@@ -53,7 +53,7 @@ export default function LeaderboardPage() {
             </thead>
             <tbody>
               {rows.map((e, i) => {
-                const you = !!user && user.displayName === e.trader;
+                const you = !!user && user.id === e.id;
                 return (
                   <tr key={e.id} className={you ? "row-you" : undefined}>
                     <td className={`rank${i < 3 ? ` podium-${i + 1}` : ""}`}>{i + 1}</td>

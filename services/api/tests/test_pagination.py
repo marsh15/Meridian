@@ -3,11 +3,13 @@ live inserts, walks don't skip or repeat rows, limits are clamped server-side.""
 
 from datetime import UTC, datetime, timedelta
 
+from tests.helpers import creator_post
+
 FUTURE = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
 
 
 async def _create_market(client, yes=50):
-    r = await client.post("/api/markets", json={
+    r = await creator_post("/api/markets", json={
         "question": "Will the pagination tests pass by October 2026?",
         "category": "Tech", "closesAt": FUTURE,
         "description": "d", "resolution": "r", "initialYes": yes,

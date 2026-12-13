@@ -36,3 +36,26 @@ detail page shows who created the market.
 - Because trading halts at the close date but resolution is manual,
   markets can sit "closed, awaiting resolution", so the UI needs that
   state.
+
+## Amendment (2026-12-12): creators cannot trade their own markets
+
+Status: Accepted. Supersedes nothing above; it narrows the Decision.
+
+Context: a creator who can also trade holds both the power to resolve and a
+position that profits from the ruling. The "malicious or careless creator"
+risk in the Consequences was therefore not only theoretical: the same
+account could take a position and then rule in its own favor.
+
+Decision: the account that created a market cannot place orders on it. The
+API rejects the order (it is the source of truth) and the web client
+mirrors that: the market page shows "You created this market, so you can't
+trade it" in place of the trade panel (driven by the `isCreator` field of
+the market payload). The creator keeps the resolve controls, so the
+create, trade, resolve loop now takes two accounts (the end-to-end test
+creates and resolves as one user and trades as another).
+
+Consequences:
+
+- Closes the self-dealing path; it does not remove the trust placed in the
+  creator's ruling, and a second account can still trade on the creator's
+  behalf. Real stakes would still need a dispute window or an oracle.
