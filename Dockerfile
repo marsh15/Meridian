@@ -10,7 +10,7 @@
 # interpreter symlink and script shebangs stay valid.
 
 # ---------- stage 1: workspace deps (pnpm, cached by lockfile) ----------
-FROM node:22-alpine AS web-deps
+FROM node:26-alpine AS web-deps
 WORKDIR /repo
 RUN corepack enable
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
@@ -19,7 +19,7 @@ COPY packages/contracts/package.json packages/contracts/package.json
 RUN pnpm install --frozen-lockfile --ignore-scripts
 
 # ---------- stage 2: Next standalone build ----------
-FROM node:22-alpine AS web-build
+FROM node:26-alpine AS web-build
 WORKDIR /repo
 RUN corepack enable
 COPY --from=web-deps /repo ./
@@ -32,7 +32,7 @@ COPY packages/contracts packages/contracts
 RUN pnpm --filter meridian-web exec next build
 
 # ---------- stage 3: API venv (uv-managed python, final paths) ----------
-FROM node:22-bookworm-slim AS api-deps
+FROM node:26-bookworm-slim AS api-deps
 # pinned like every other tool in this file: release-phase migrations must
 # not depend on whenever the image was last built
 COPY --from=ghcr.io/astral-sh/uv:0.12.19 /uv /uvx /usr/local/bin/
@@ -47,7 +47,7 @@ COPY services/api/pyproject.toml services/api/uv.lock ./
 RUN uv sync --frozen --no-dev --no-editable
 
 # ---------- runtime ----------
-FROM node:22-bookworm-slim
+FROM node:26-bookworm-slim
 WORKDIR /srv
 
 COPY --from=api-deps /opt/uv-python /opt/uv-python
