@@ -250,8 +250,11 @@ async def seed_demo_activity(session) -> None:
         holdings: dict[tuple[int, str], float] = {}
         drift = 0.0
         n_trades = 2 + rand.randrange(4)
+        # oldest first: the replay walks q forward, so each trade's timestamp
+        # must too, or the price history (read in time order) zigzags
+        trade_hours_ago = sorted((2 + rand.random() * 70 for _ in range(n_trades)), reverse=True)
 
-        for _ in range(n_trades):
+        for hours_ago in trade_hours_ago:
             idx = rand.randrange(len(ids))
             if ids[idx] == m["creator_id"]:
                 # creators can't trade their own markets
@@ -259,7 +262,6 @@ async def seed_demo_activity(session) -> None:
             uid = ids[idx]
             side = "no" if drift > 30 else "yes" if drift < -30 else ("yes" if rand.random() < 0.55 else "no")
             held = holdings.get((uid, side), 0.0)
-            hours_ago = 2 + rand.random() * 70
             at = now - timedelta(hours=hours_ago)
 
             if held > 5 and rand.random() < 0.35:

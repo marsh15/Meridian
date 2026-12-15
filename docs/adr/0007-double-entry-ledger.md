@@ -68,7 +68,8 @@ one system credit for the mint). The SQL is single-sourced in
 fresh databases.
 
 Read sides moved onto the journal: `GET /api/leaderboard` ranks by
-realized P&L (cash − minted) with traded volume, and
+realized P&L (cash − net minted, where net minted = mints − burns, so
+an account reset never moves it) with traded volume, and
 `GET /api/portfolio` returns cash, realized P&L, positions at live
 prices with unrealized P&L, and net worth. All of it is computed from
 `ledger_entries` plus positions, never from ad-hoc arithmetic over

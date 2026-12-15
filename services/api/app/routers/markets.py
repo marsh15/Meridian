@@ -66,12 +66,17 @@ async def _trades_page(
     session: AsyncSession, market_id: int, limit: int, before_id: int | None
 ) -> tuple[list[dict], int | None]:
     """Newest-first window of trades strictly older than `before_id`;
-    `next_before_id` continues the walk (keyset, so live inserts can't skew it)."""
+    `next_before_id` continues the walk (keyset, so live inserts can't skew it).
+    The cursor compares the full (created_at, id) sort key: ids and
+    timestamps disagree for backdated seed trades and for transactions that
+    commit out of start order, and an id-only cursor then skipped or
+    repeated rows."""
     sql = ("SELECT t.*, u.display_name FROM trades t JOIN users u ON u.id = t.user_id "
            "WHERE t.market_id = :m")
     params: dict[str, Any] = {"m": market_id}
     if before_id is not None:
-        sql += " AND t.id < :before"
+        sql += (" AND (t.created_at, t.id) < (SELECT c.created_at, c.id FROM trades c "
+                "WHERE c.id = :before AND c.market_id = :m)")
         params["before"] = before_id
     sql += " ORDER BY t.created_at DESC, t.id DESC LIMIT :lim"
     params["lim"] = limit + 1
@@ -95,13 +100,16 @@ async def _history_page(
     session: AsyncSession, market_id: int, limit: int, before_id: int | None
 ) -> tuple[list[dict], int | None]:
     """Oldest-to-newest window of price history ending at `before_id` — the
-    chart consumes chronological order, pagination walks backwards."""
-    sql = "SELECT id, price_cents, created_at FROM price_history WHERE market_id = :m"
+    chart consumes chronological order, pagination walks backwards. Ordered
+    and paged by (created_at, id), like the trades page and the list's
+    sparkline: seeded points are backdated, so id order is not time order."""
+    sql = "SELECT id, price_cents, created_at FROM price_history h WHERE h.market_id = :m"
     params: dict[str, Any] = {"m": market_id}
     if before_id is not None:
-        sql += " AND id < :before"
+        sql += (" AND (h.created_at, h.id) < (SELECT c.created_at, c.id FROM price_history c "
+                "WHERE c.id = :before AND c.market_id = :m)")
         params["before"] = before_id
-    sql += " ORDER BY id DESC LIMIT :lim"
+    sql += " ORDER BY h.created_at DESC, h.id DESC LIMIT :lim"
     params["lim"] = limit + 1
     rows = (await session.execute(text(sql), params)).mappings().all()
     has_more = len(rows) > limit
@@ -786,6 +794,11 @@ async def resolve_market(
             raise HTTPException(503, str(err)) from err
         except (RPCError, OSError) as err:
             raise HTTPException(503, f"Settlement worker unreachable: {err}") from err
+        settled = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
+        if settled is not None and settled["outcome"] not in (None, body.outcome):
+            # the workflow keeps the first outcome it received; this request lost
+            # that race, so report it the way the inline path does
+            raise HTTPException(400, "Market is already resolved.")
     else:
         from app.market_lifecycle import LifecycleError, settle_market
 

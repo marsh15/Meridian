@@ -67,10 +67,14 @@ markets on first boot.
   message. If the signal was delivered but the worker has not confirmed
   within the confirm window (5 s), the endpoint returns 202 with
   `settling: true`: the signal is in the workflow's history, so settlement
-  will still run, and the web app hides the resolve buttons (a second
-  signal would overwrite the first) and polls until the market reads
-  resolved. Amended 2026-12-13, after a slow worker made a resolution
-  that succeeded look like an error.
+  will still run, and the web app hides the resolve buttons and polls
+  until the market reads resolved. Amended 2026-12-13, after a slow
+  worker made a resolution that succeeded look like an error.
+- The workflow keeps the first outcome it is signalled; later signals are
+  ignored. A second resolve that reaches the API before settlement
+  commits (double submit, two tabs) therefore cannot flip the outcome,
+  and the API answers it with the same 400 "already resolved" as the
+  inline path. Amended 2026-12-15; it was last-write-wins before.
 - The inline trading guard stays: trading past `closes_at` is refused
   by the order transaction itself, so even with no worker running the
   money is safe. Only the display transition and events wait for the

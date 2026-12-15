@@ -11,10 +11,11 @@
    - useStreamLive(): whether the global stream is connected, for the
      "reconnecting" indicator. */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { TickSchema, type MarketCardData, type MarketDetail, type Tick } from "@meridian/contracts";
 import { subscribeStream } from "@/lib/sse";
+import { throttleTrailing } from "@/lib/throttle";
 
 function onTick(e: Event, handler: (t: Tick) => void) {
   const parsed = TickSchema.safeParse(JSON.parse((e as MessageEvent).data));
@@ -25,25 +26,28 @@ const REFETCH_INTERVAL_MS = 2_500;
 
 export function useMarketStream(slug: string | null) {
   const qc = useQueryClient();
-  const lastRefetch = useRef(0);
   useEffect(() => {
     if (!slug) return;
+    // the local patch below paints the price at once; the refetch that
+    // follows (trades, positions, AMM quantities for the estimate) is
+    // throttled so a busy market doesn't refetch per tick, with a trailing
+    // run so the last trade of a burst always lands
+    const refetch = throttleTrailing(() => {
+      qc.invalidateQueries({ queryKey: ["market", slug] });
+      qc.invalidateQueries({ queryKey: ["markets"] });
+    }, REFETCH_INTERVAL_MS);
     const unsubscribe = subscribeStream(`/api/markets/${slug}/stream`, (e) =>
       onTick(e, (t) => {
         qc.setQueryData<MarketDetail>(["market", slug], (old) =>
           old ? { ...old, price: t.price, status: t.status, outcome: t.outcome } : old,
         );
-        // the local patch already painted the price; the refetch that
-        // follows (trades, positions, your-position consistency) is
-        // throttled so a busy market doesn't refetch per tick
-        const now = Date.now();
-        if (now - lastRefetch.current < REFETCH_INTERVAL_MS) return;
-        lastRefetch.current = now;
-        qc.invalidateQueries({ queryKey: ["market", slug] });
-        qc.invalidateQueries({ queryKey: ["markets"] });
+        refetch();
       }),
     );
-    return unsubscribe;
+    return () => {
+      refetch.cancel();
+      unsubscribe();
+    };
   }, [slug, qc]);
 }
 

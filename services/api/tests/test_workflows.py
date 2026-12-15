@@ -125,3 +125,32 @@ async def test_early_resolution_skips_the_close_timer(client, alice, env):
         )).scalars().all()
     assert "MarketClosed" not in kinds
     assert kinds[-1] == "MarketResolved"
+
+
+async def test_first_resolution_signal_wins(client, alice, env):
+    """Two resolves with different outcomes reach the workflow before it
+    runs (double submit, two tabs): the creator's first call is settled."""
+    mid, slug, closes_ts = await _setup_market(client, alice)
+    tq = f"test-{uuid.uuid4().hex[:8]}"
+
+    # no worker yet, so both signals land in the workflow's first task
+    handle = await env.client.start_workflow(
+        MarketLifecycleWorkflow.run,
+        MarketLifecycleInput(mid, slug, closes_ts),
+        id=workflow_id(mid), task_queue=tq,
+    )
+    await handle.signal(MarketLifecycleWorkflow.resolve, "no")
+    await handle.signal(MarketLifecycleWorkflow.resolve, "yes")
+
+    async with Worker(
+        env.client, task_queue=tq,
+        workflows=[MarketLifecycleWorkflow],
+        activities=[activities.close_market, activities.settle_market],
+    ):
+        assert await handle.result() == "no"
+
+    async with engine.connect() as conn:
+        outcome = (await conn.execute(
+            text("SELECT outcome FROM markets WHERE id = :i"), {"i": mid}
+        )).scalar_one()
+    assert outcome == "no"

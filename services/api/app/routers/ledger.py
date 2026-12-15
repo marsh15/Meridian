@@ -17,6 +17,16 @@ USER_CASH_SUM = (
     "COALESCE(SUM(CASE WHEN e.direction = 'debit' THEN e.amount_cents "
     "                 ELSE -e.amount_cents END), 0)"
 )
+# Net play money issued to the trader: mints (signup, reset top-ups) minus
+# burns (reset clawbacks). Realized P&L = cash − net minted, so a reset
+# leaves P&L unchanged whichever way it moves the balance; counting only
+# mints would keep a loser's loss on the board but erase a winner's gain.
+NET_MINTED_SUM = (
+    "COALESCE(SUM(CASE WHEN e.direction = 'debit' AND e.ref_type = 'mint' "
+    "                  THEN e.amount_cents "
+    "                  WHEN e.direction = 'credit' AND e.ref_type = 'burn' "
+    "                  THEN -e.amount_cents ELSE 0 END), 0)"
+)
 
 
 @router.get("/ledger/reconcile")
@@ -42,8 +52,7 @@ async def leaderboard(
                 SELECT * FROM (
                     SELECT u.id, u.display_name,
                            {USER_CASH_SUM} AS cash_cents,
-                           COALESCE(SUM(CASE WHEN e.direction = 'debit' AND e.ref_type = 'mint'
-                                        THEN e.amount_cents ELSE 0 END), 0) AS minted_cents,
+                           {NET_MINTED_SUM} AS minted_cents,
                            COALESCE(SUM(e.amount_cents) FILTER (WHERE e.ref_type = 'trade'), 0)
                              AS volume_cents
                     FROM users u
@@ -81,8 +90,7 @@ async def portfolio(
         await session.execute(
             text(f"""
                 SELECT {USER_CASH_SUM} AS cash_cents,
-                       COALESCE(SUM(CASE WHEN e.direction = 'debit' AND e.ref_type = 'mint'
-                                    THEN e.amount_cents ELSE 0 END), 0) AS minted_cents,
+                       {NET_MINTED_SUM} AS minted_cents,
                        COALESCE(SUM(e.amount_cents) FILTER (WHERE e.ref_type = 'trade'), 0)
                          AS volume_cents
                 FROM ledger_accounts a

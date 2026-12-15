@@ -70,5 +70,8 @@ class MarketLifecycleWorkflow:
 
     @workflow.signal
     async def resolve(self, outcome: str) -> None:
-        if outcome in ("yes", "no"):
+        # first accepted outcome wins: a second resolve that slips past the
+        # API's "already resolved" check before settlement commits (double
+        # submit, two tabs) must not overwrite the creator's first call
+        if outcome in ("yes", "no") and self._resolution is None:
             self._resolution = outcome

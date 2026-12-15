@@ -11,6 +11,10 @@ A deploy with no relay (Render) never marks rows published, so for that case
 than a (much longer) window. It runs only from the API loop, never the relay,
 and is disabled by default. Enable it only when losing unpublished events is
 acceptable and no relay depends on them.
+
+Lifecycle events (MarketCreated / MarketClosed / MarketResolved) are never
+purged: the chart's open/close/resolved markers and the move explanations
+read them back from this table, and there are at most three per market.
 """
 
 import asyncio
@@ -24,8 +28,11 @@ from app.db import SessionFactory
 
 log = logging.getLogger("meridian.outbox")
 
-_PUBLISHED = "published_at IS NOT NULL AND published_at < :cutoff"
-_UNPUBLISHED = "published_at IS NULL AND created_at < :cutoff"
+# kept forever: read back as chart markers and explanation context
+LIFECYCLE_EVENTS = ("MarketCreated", "MarketClosed", "MarketResolved")
+_KEEP = "event_type NOT IN ({})".format(", ".join(f"'{e}'" for e in LIFECYCLE_EVENTS))
+_PUBLISHED = f"published_at IS NOT NULL AND published_at < :cutoff AND {_KEEP}"
+_UNPUBLISHED = f"published_at IS NULL AND created_at < :cutoff AND {_KEEP}"
 
 
 async def _purge(where: str, cutoff: datetime, batch: int | None, max_batches: int) -> int:

@@ -12,16 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.amm import price_yes
 from app.db import get_session
+from app.routers.ledger import NET_MINTED_SUM
 
 router = APIRouter(prefix="/api")
 
 USER_CASH_SUM = (
     "COALESCE(SUM(CASE WHEN e.direction = 'debit' THEN e.amount_cents "
     "                 ELSE -e.amount_cents END), 0)"
-)
-MINTED_SUM = (
-    "COALESCE(SUM(CASE WHEN e.direction = 'debit' AND e.ref_type = 'mint' "
-    "              THEN e.amount_cents ELSE 0 END), 0)"
 )
 
 
@@ -60,7 +57,7 @@ async def user_profile(name: str, session: AsyncSession = Depends(get_session)) 
     money = (
         await session.execute(
             text(f"""
-                SELECT {USER_CASH_SUM} AS cash_cents, {MINTED_SUM} AS minted_cents,
+                SELECT {USER_CASH_SUM} AS cash_cents, {NET_MINTED_SUM} AS minted_cents,
                        COALESCE(SUM(e.amount_cents) FILTER (WHERE e.ref_type = 'trade'), 0)
                          AS volume_cents
                 FROM ledger_accounts a

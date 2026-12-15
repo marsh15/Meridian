@@ -74,6 +74,9 @@ will never need those events for a future relay or replay, an operator may
 set `OUTBOX_UNPUBLISHED_RETENTION_DAYS` to a positive number in Render to
 delete unpublished events older than that many days. This deletion is
 permanent; leave the setting at its default of `0` to retain them.
+Neither purge touches lifecycle events (`MarketCreated`, `MarketClosed`,
+`MarketResolved`): the chart markers and move explanations read them back,
+and there are at most three per market.
 
 For an application rollback, redeploy the previous image and repeat the
 health and streaming checks. Migration `m0009` appends balanced system
