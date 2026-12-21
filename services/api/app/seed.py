@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 
-from app.amm import opening_q, price_yes, proceeds_for_shares, shares_for_dollars
+from app.amm import opening_q, price_yes, sell_cents, shares_for_dollars
 from app.db import SessionFactory
 
 SEED_MARKETS = [
@@ -163,9 +163,12 @@ async def seed_sample_markets(session) -> None:
         await session.execute(
             text("INSERT INTO users (email, password_hash, display_name, is_house) "
                  "VALUES ('house@meridian.demo', 'x', 'Meridian', true) "
-                 "ON CONFLICT (email) DO UPDATE SET display_name = 'Meridian' RETURNING id")
+                 "ON CONFLICT (email) DO UPDATE SET display_name = 'Meridian' "
+                 "WHERE users.is_house RETURNING id")
         )
-    ).scalar_one()
+    ).scalar_one_or_none()
+    if house is None:
+        raise RuntimeError("Reserved house email belongs to a non-house user. Seed aborted.")
     now = datetime.now(UTC)
     for m in SEED_MARKETS:
         q_yes, q_no = opening_q(m["yes"])
@@ -266,8 +269,9 @@ async def seed_demo_activity(session) -> None:
 
             if held > 5 and rand.random() < 0.35:
                 shares = round(held * (0.3 + rand.random() * 0.5), 2)
-                proceeds = float(proceeds_for_shares(q_yes, q_no, side, shares))
-                amount_cents = max(1, round(proceeds * 100))
+                amount_cents = sell_cents(q_yes, q_no, side, shares)
+                if amount_cents < 1:
+                    continue
                 q_yes -= shares if side == "yes" else 0
                 q_no -= shares if side == "no" else 0
                 drift -= shares if side == "yes" else -shares

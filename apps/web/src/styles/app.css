@@ -1532,6 +1532,21 @@ button {
     transform: translateY(10px) scale(0.97);
   }
 }
+.reset-dialog {
+  margin: auto;
+  width: min(440px, 92vw);
+  color: inherit;
+  white-space: normal;
+}
+.reset-dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+.reset-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 20px;
+}
 .modal-overlay.closing .modal {
   opacity: 0;
   transform: translateY(6px) scale(0.98);

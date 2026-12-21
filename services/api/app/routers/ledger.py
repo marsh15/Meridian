@@ -10,6 +10,7 @@ from app.amm import price_yes
 from app.db import get_session
 from app.deps import require_user
 from app.ledger import reconcile
+from app.ratelimit import aggregate_limit, reconcile_limit
 
 router = APIRouter(prefix="/api")
 
@@ -31,17 +32,17 @@ NET_MINTED_SUM = (
 
 @router.get("/ledger/reconcile")
 async def get_reconcile(
-    user: dict = Depends(require_user),
+    user: dict = Depends(reconcile_limit),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """The audit proof, for signed-in users: every transaction balanced,
     Σ debits == Σ credits, and users.balance_cents equal to the user_cash
     ledger balance. (Unauthenticated: it's three full-table aggregations —
-    not something to hand an anonymous hammer.)"""
+    not something to hand an anonymous hammer, and rate-limited per user.)"""
     return await reconcile(session)
 
 
-@router.get("/leaderboard")
+@router.get("/leaderboard", dependencies=[Depends(aggregate_limit)])
 async def leaderboard(
     limit: int = 20, session: AsyncSession = Depends(get_session)
 ) -> dict:

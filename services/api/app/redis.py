@@ -48,8 +48,7 @@ async def get_redis() -> Any | None:
         await client.ping()
     except Exception as err:
         if now - _last_warn > WARN_EVERY_S:
-            log.warning("redis unreachable at %s — failing open (%s: %s)",
-                        settings.redis_url, type(err).__name__, err)
+            log.warning("Redis unavailable, using local fallback (%s)", type(err).__name__)
             _last_warn = now
         return None
     _client = client

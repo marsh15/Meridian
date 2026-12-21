@@ -3,17 +3,20 @@ inputs, idempotent replay after close, account-reset market consistency,
 session expiry, proxy-header rate limiting, and cross-topic candle
 ordering. Each one pins a failure mode found in review."""
 
+import asyncio
 import json
 import math
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
 from sqlalchemy import text
 
 from app.amm import cost, price_yes, proceeds_for_shares, shares_for_dollars
 from app.db import SessionFactory, engine
-from app.market_lifecycle import close_market
+from app.market_lifecycle import close_market, settle_market
 from app.routers.stream import _market_snapshot
+from app.security import session_digest
 from tests.helpers import creator_post
 
 FUTURE = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
@@ -218,7 +221,7 @@ async def test_expired_market_reads_closed_without_worker(client, alice):
     )
 
 
-async def test_reset_prices_both_sides_sequentially_and_preserves_closed_status(client, alice):
+async def test_reset_prices_both_sides_sequentially(client, alice):
     market = await _create_market(client)
     slug = market["slug"]
     await _buy(client, slug, 40, side="yes")
@@ -230,7 +233,6 @@ async def test_reset_prices_both_sides_sequentially_and_preserves_closed_status(
         holdings = dict((await conn.execute(
             text("SELECT side, shares FROM positions WHERE market_id = :id"), {"id": market_id}
         )).all())
-    await close_market(market_id)
     yes, no = await _market_q(slug)
 
     response = await client.post("/api/account/reset")
@@ -242,11 +244,104 @@ async def test_reset_prices_both_sides_sequentially_and_preserves_closed_status(
             {"id": market_id},
         )).all())
     assert sells == {
-        "no": round(proceeds_for_shares(yes, no, "no", holdings["no"]) * 100),
-        "yes": round(proceeds_for_shares(yes, no - holdings["no"], "yes", holdings["yes"]) * 100),
+        "no": int(proceeds_for_shares(yes, no, "no", holdings["no"]) * 100),
+        "yes": int(proceeds_for_shares(yes, no - holdings["no"], "yes", holdings["yes"]) * 100),
     }
     detail = (await client.get(f"/api/markets/{slug}")).json()["market"]
+    assert detail["status"] == "open"
+    await _assert_balanced(client)
+
+
+async def _assert_balanced(client):
+    rec = (await client.get("/api/ledger/reconcile")).json()
+    assert rec["balanced"] and rec["userProjectionMatches"]
+
+
+@pytest.mark.parametrize("by_clock", [False, True])
+async def test_closed_holding_blocks_entire_reset_until_settlement(client, alice, by_clock):
+    first = (await _create_market(client))["slug"]
+    slug = (await _create_market(client, question="Will this market settle later?"))["slug"]
+    await _buy(client, first, 10)
+    await _buy(client, slug, 20)
+    async with engine.begin() as conn:
+        mid = await conn.scalar(text("SELECT id FROM markets WHERE slug=:s"), {"s": slug})
+        if by_clock:
+            await conn.execute(text("UPDATE markets SET closes_at=now() WHERE id=:m"), {"m": mid})
+    if not by_clock:
+        await close_market(mid)
+    before = (await client.get("/api/portfolio")).json()
+    books = [await _market_q(s) for s in (first, slug)]
+    blocked = await client.post("/api/account/reset")
+    assert blocked.status_code == 409
+    assert "Will this market settle later?" in blocked.json()["error"]
+    assert (await client.get("/api/portfolio")).json() == before
+    assert [await _market_q(s) for s in (first, slug)] == books
+    detail = (await client.get(f"/api/markets/{slug}")).json()["market"]
     assert detail["status"] == "closed"
+    await _assert_balanced(client)
+    await settle_market(mid, "yes")
+    reset = await client.post("/api/account/reset")
+    assert reset.json()["user"]["balanceCents"] == 100_000
+    await _assert_balanced(client)
+
+
+async def test_sell_only_credits_whole_cents(client, alice):
+    slug = (await _create_market(client))["slug"]
+    buy = await _buy(client, slug, 1)
+    url = f"/api/markets/{slug}/orders"
+    order = {"side": "yes", "action": "sell"}
+    # At just over 50 cents per share, these sales are worth ~0.75 and ~1.75 cents.
+    dust = await client.post(url, json={**order, "shares": 0.015})
+    assert dust.status_code == 400
+    sold = await client.post(url, json={**order, "shares": 0.035})
+    assert sold.json()["fill"]["amountCents"] == 1
+    assert sold.json()["balanceCents"] == buy["balanceCents"] + 1
+    await _assert_balanced(client)
+
+
+async def test_reset_clears_subcent_remainder_without_credit(client, alice):
+    slug = (await _create_market(client))["slug"]
+    original = await _market_q(slug)
+    buy = await _buy(client, slug, 1)
+    sale = await client.post(f"/api/markets/{slug}/orders", json={
+        "side": "yes", "action": "sell", "shares": buy["position"]["yes"]["shares"] - 0.015,
+    })
+    assert sale.json()["fill"]["amountCents"] == 99
+    reset = await client.post("/api/account/reset")
+    assert reset.json()["user"]["balanceCents"] == 100_000
+    assert await _market_q(slug) == original
+    portfolio = (await client.get("/api/portfolio")).json()
+    assert portfolio["realizedPnlCents"] == -1
+    await _assert_balanced(client)
+
+
+async def test_racing_orders_reset_and_settlement(client, alice):
+    slug = (await _create_market(client))["slug"]
+    await _buy(client, slug, 20)
+    async with engine.connect() as conn:
+        mid = await conn.scalar(text("SELECT id FROM markets WHERE slug=:s"), {"s": slug})
+    url = f"/api/markets/{slug}/orders"
+    async with asyncio.timeout(10):
+        buy, sell, reset, *_ = await asyncio.gather(
+            client.post(url, json={"side": "no", "action": "buy", "dollarsCents": 500}),
+            client.post(url, json={"side": "yes", "action": "sell", "shares": 1}),
+            client.post("/api/account/reset"),
+            settle_market(mid, "yes"), settle_market(mid, "yes"),
+        )
+    for response in (buy, sell):
+        if response.status_code != 200:
+            assert response.status_code == 400
+            assert "resolved" in response.text or "many shares" in response.text
+    assert reset.status_code == 200
+    async with engine.connect() as conn:
+        assert await conn.scalar(text(
+            "SELECT count(*) FROM positions WHERE market_id=:m AND shares>0"
+        ), {"m": mid}) == 0
+        assert await conn.scalar(text(
+            "SELECT count(*) FROM outbox_events WHERE event_type='MarketResolved'"
+        )) == 1
+    await _assert_balanced(client)
+
 
 
 # ------------------------------ sessions/auth -------------------------------
@@ -256,9 +351,9 @@ async def test_expired_session_token_is_refused(client, alice):
     token = "expired-token-for-tests"
     async with SessionFactory() as session:
         await session.execute(
-            text("INSERT INTO sessions (token, user_id, expires_at) "
+            text("INSERT INTO sessions (token_hash, user_id, expires_at) "
                  "VALUES (:t, :u, now() - interval '1 minute')"),
-            {"t": token, "u": alice["id"]},
+            {"t": session_digest(token), "u": alice["id"]},
         )
         await session.commit()
     me = await client.get("/api/auth/me", headers={"Cookie": f"meridian_session={token}"})

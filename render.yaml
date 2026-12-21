@@ -19,6 +19,9 @@ services:
     envVars:
       - key: DATABASE_URL   # Aiven URI, set in the dashboard (secret)
         sync: false
+      # Upload the Aiven project CA as a Render secret file before rollout.
+      - key: PGSSLROOTCERT
+        value: /etc/secrets/aiven-ca.pem
       - key: SETTLEMENT_MODE
         value: inline       # no Temporal worker in this profile
       - key: COOKIE_SECURE
@@ -27,7 +30,10 @@ services:
         value: "true"       # Render's proxy sets X-Forwarded-For
       - key: REDIS_URL
         value: ""           # per-process limits; cache off, Postgres fan-out
-      # Optional, not set here: CORS_ORIGINS. The browser reaches the API
-      # through the same origin (Next rewrite), so it is only needed if a
-      # different origin must call the API directly, e.g.
-      #   CORS_ORIGINS=https://meridian-8j09.onrender.com
+      # The browser reaches the API same-origin through the Next rewrite, so
+      # CORS is pinned to the deployed origin only (never the localhost
+      # default). Change it if the service URL changes.
+      - key: CORS_ORIGINS
+        value: https://meridian-8j09.onrender.com
+      - key: EXPOSE_API_DOCS
+        value: "false"      # no public schema or Swagger UI

@@ -99,10 +99,13 @@ export const api = {
     }),
   intelStatus: () =>
     req("/api/intel/status", (raw) => IntelStatusSchema.parse(raw)),
+  // POST: generating costs model quota, so it must be a deliberate action
+  // (a cached result comes back without charging)
   explainMove: (slug: string, range: string) =>
     req(
-      `/api/markets/${slug}/explain?range=${range}`,
+      `/api/markets/${slug}/explain?range=${encodeURIComponent(range)}`,
       (raw) => ExplanationPageSchema.parse(raw),
+      { method: "POST" },
     ),
   leaderboard: (limit = 20) =>
     req(`/api/leaderboard?limit=${limit}`, (raw) => ({
@@ -111,6 +114,8 @@ export const api = {
       ),
     })),
   portfolio: () => req("/api/portfolio", (raw) => PortfolioSchema.parse(raw)),
+  userProfileById: (id: string) =>
+    req(`/api/users/id/${encodeURIComponent(id)}`, (raw) => UserProfilePageSchema.parse(raw)),
   userProfile: (name: string) =>
     req(`/api/users/${encodeURIComponent(name)}`, (raw) => UserProfilePageSchema.parse(raw)),
   createMarket: (body: object): Promise<CreateMarketResponse> =>

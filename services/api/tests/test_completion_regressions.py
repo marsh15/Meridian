@@ -112,6 +112,7 @@ async def test_undeliverable_resolution_is_still_503(client, alice, monkeypatch)
     monkeypatch.setattr(tc, "request_resolution", broken)
     r = await creator_post(f"/api/markets/{slug}/resolve", json={"outcome": "yes"})
     assert r.status_code == 503
+    assert r.json() == {"error": "Settlement unavailable. Please retry shortly."}
 
 
 async def test_confirm_timeout_raises_pending(client, alice, monkeypatch):

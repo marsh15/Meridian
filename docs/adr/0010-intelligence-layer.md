@@ -68,7 +68,9 @@ explains itself even with the LLM off.
   range explanation driven by the actual trades in the window.
 - Latency is model-bound (a 1.7b model on a laptop: ~2 min per brief);
   the UI says so, and the cache makes it a one-time cost per market.
-- Briefs are cached claims, not live truth; the TTL plus a manual
-  regenerate covers staleness, and price truth still flows over SSE.
+- GET reads cached briefs and explanations. Authenticated POST generates
+  a result only on a cache miss. Browser clients send application/json.
+  Checking for updates uses GET and consumes no model quota. When a brief
+  expires, the user can generate a new one. Prices still flow over SSE.
 - Hosted upgrades are one env pair away (LLM_BASE_URL + LLM_API_KEY),
   with retrieval quality (a real search API) as the natural next rung.

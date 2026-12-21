@@ -35,23 +35,26 @@ function ResetIcon() {
 export default function Header() {
   const { user, ready, logout, resetAccount, openAuth } = useAuth();
   const pathname = usePathname();
-  const [armed, setArmed] = useState(false);
-  const armTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const resetDialog = useRef<HTMLDialogElement>(null);
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState("");
   /* the ⌘/Ctrl hint differs per platform — decide after mount so server and
      first client render agree */
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
-  /* reset wipes the balance and positions — arm first, then confirm */
-  function onReset() {
-    if (!armed) {
-      setArmed(true);
-      if (armTimer.current) clearTimeout(armTimer.current);
-      armTimer.current = setTimeout(() => setArmed(false), 3000);
-      return;
+  async function confirmReset() {
+    if (resetting) return;
+    setResetting(true);
+    setResetError("");
+    try {
+      await resetAccount();
+      resetDialog.current?.close();
+    } catch (err) {
+      setResetError(err instanceof Error ? err.message : "Unable to reset your account.");
+    } finally {
+      setResetting(false);
     }
-    setArmed(false);
-    resetAccount().catch(() => {});
   }
 
   return (
@@ -114,23 +117,39 @@ export default function Header() {
         {ready && user ? (
           <div className="header-actions">
             <button
-              className={`btn-ghost ${armed ? "armed" : ""}`}
-              onClick={onReset}
-              aria-label={
-                armed
-                  ? "Confirm account reset"
-                  : "Reset account to $1,000 and clear positions"
-              }
+              className="btn-ghost"
+              aria-label="Reset account"
+              aria-haspopup="dialog"
+              onClick={() => {
+                setResetError("");
+                resetDialog.current?.showModal();
+              }}
             >
-              {armed ? (
-                "Confirm reset?"
-              ) : (
-                <>
-                  <ResetIcon />
-                  Reset
-                </>
-              )}
+              <ResetIcon />
+              Reset
             </button>
+            <dialog
+              ref={resetDialog}
+              className="modal card reset-dialog"
+              aria-labelledby="reset-title"
+              aria-describedby="reset-details"
+              onCancel={(event) => { if (resetting) event.preventDefault(); }}
+            >
+              <h2 id="reset-title" className="modal-title">Reset account?</h2>
+              <p id="reset-details" className="modal-sub">
+                This sells all open positions, rounds each sale down to whole cents and
+                restores your balance to $1,000. Your trading history stays. If you hold
+                shares in a closed market, you must wait for settlement first.
+              </p>
+              {resetError && <p role="alert" className="form-error">{resetError}</p>}
+              <div className="reset-actions">
+                <button className="btn-ghost" disabled={resetting}
+                  onClick={() => resetDialog.current?.close()}>Cancel</button>
+                <button className="btn btn-primary" disabled={resetting} onClick={confirmReset}>
+                  {resetting ? "Resetting…" : "Confirm reset"}
+                </button>
+              </div>
+            </dialog>
             <button className="btn-ghost" onClick={() => logout().catch(() => {})}>
               Sign out
             </button>

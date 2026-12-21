@@ -102,7 +102,7 @@ function AuthModalBody({ mode }: { mode: "login" | "signup" }) {
               <span>Display name</span>
               <input
                 name="displayName"
-                placeholder="How you appear on markets"
+                placeholder="Optional · leave blank for a random name"
                 maxLength={40}
                 autoComplete="nickname"
                 autoFocus

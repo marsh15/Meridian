@@ -30,6 +30,12 @@ const nextConfig: NextConfig = {
           { key: "X-Frame-Options", value: "DENY" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+          // browsers ignore HSTS over plain http, so local `next start` is
+          // unaffected; production is https-only (Render terminates TLS)
+          ...(dev
+            ? []
+            : [{ key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" }]),
           {
             // self for everything; fonts from Google's CDN (layout.tsx);
             // script 'unsafe-inline' because Next hydration injects inline
@@ -42,6 +48,10 @@ const nextConfig: NextConfig = {
               "font-src 'self' https://fonts.gstatic.com",
               "img-src 'self' data:",
               "connect-src 'self'",
+              "object-src 'none'",
+              "base-uri 'self'",
+              "form-action 'self'",
+              "frame-ancestors 'none'",
             ].join("; "),
           },
         ],

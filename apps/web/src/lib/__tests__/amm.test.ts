@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import fixtures from "./amm.fixtures.json";
-import { priceYes, proceedsForShares, sharesForDollars } from "@/lib/amm";
+import { priceYes, proceedsForShares, sellCents, sharesForDollars } from "@/lib/amm";
 
 type Side = "yes" | "no";
 
@@ -131,4 +131,9 @@ describe("invariants (client-side only)", () => {
       ).toBeLessThan(p0);
     }
   });
+});
+
+it("quotes only whole cents for fractional sells", () => {
+  expect(sellCents(0, 0, "yes", 0.015)).toBe(0);
+  expect(sellCents(0, 0, "no", 0.035)).toBe(1);
 });

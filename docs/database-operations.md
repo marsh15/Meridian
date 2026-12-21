@@ -1,0 +1,186 @@
+# Database operations
+
+How Meridian's Postgres is checked, backed up, migrated, trimmed and
+recovered. Commands run from the repo root. Tooling:
+[`scripts/db-ops.py`](../scripts/db-ops.py) (checks, backups, restore
+verification) and Alembic (migrations). The deployment itself is described in
+[deploy.md](deploy.md).
+
+## Handling the connection string
+
+The URI carries the database password. Never put it in a command line:
+argv shows up in `ps` and in shell history. Read it into the environment
+without echoing it:
+
+```sh
+read -rs DATABASE_URL && export DATABASE_URL   # paste the Aiven URI, then Enter
+export PGSSLROOTCERT=/absolute/path/to/aiven-ca.pem
+export PG_BIN=/opt/homebrew/opt/postgresql@17/bin   # client tools >= server major
+```
+
+Aiven hostnames always connect with `verify-full` (certificate and hostname
+checked) in the app, in Alembic and in `db-ops.py`; without `PGSSLROOTCERT`
+they refuse to connect. `unset DATABASE_URL` when you are done.
+
+## Read-only health check
+
+```sh
+uv run --project services/api python scripts/db-ops.py check
+```
+
+Runs in one `READ ONLY, REPEATABLE READ` transaction and prints aggregates
+only (no emails, names or tokens):
+
+| field | meaning |
+|---|---|
+| `revision`, `pendingMigrations` | applied Alembic revision and what head would add |
+| `missingIndexes` | indexes an applied revision should have created but did not |
+| `duplicateNameGroups`, `accountsM0010WouldRename` | case-insensitive display-name clashes; before `m0010` this is how many accounts the migration will rename |
+| `houseAccounts`, `reservedEmailNotHouse` | the seed refuses to run if a regular account owns a reserved demo email |
+| `sessionColumn` | `token` before `m0011`, `token_hash` after |
+| `tls` | whether this connection is encrypted |
+| `ledger` | the app's own reconciliation: every transaction balanced and every balance equal to its ledger account |
+| `rowCounts` | per table |
+
+With `REFERENCE_DATABASE_URL` set to a local database freshly migrated to the
+same revision, it also diffs every index and constraint definition
+(`schemaDiff`: `missing` / `unexpected` must both be empty). The exit status
+is non-zero when an index is missing, the ledger does not reconcile, a
+reserved email is owned by a regular account, or the schema differs.
+
+## Backups
+
+```sh
+uv run --project services/api python scripts/db-ops.py backup
+```
+
+- One exported snapshot (`pg_export_snapshot`) is shared by `pg_dump` and the
+  row counts, so the manifest describes exactly what is in the file even while
+  the site keeps taking trades.
+- `pg_dump --format=custom --schema=public --no-owner --no-privileges`.
+  Session rows are left out (`--exclude-table-data=public.sessions`): they are
+  credentials, and a restored database simply signs everyone out.
+- Output: `backups/meridian-<UTC stamp>.dump` plus a `.json` manifest
+  (revision, per-table counts, SHA-256 of the dump, schema fingerprint). The
+  directory is `0700`, the files `0600`, and `backups/` is git-ignored.
+- The dump still contains emails and password hashes. Keep it on an encrypted
+  disk, never in a shared drive or chat, and delete old dumps once a newer one
+  has been verified.
+
+Take one before every migration and before any manual data fix. Aiven keeps
+its own service backups as well; check the retention your plan offers in the
+Aiven console. Those are restored through Aiven, not with this tool.
+
+### Verifying a backup restores
+
+A backup is only trusted after it has been restored:
+
+```sh
+export RESTORE_DATABASE_URL=postgresql://meridian@127.0.0.1:5434/meridian_restore_check
+uv run --project services/api python scripts/db-ops.py verify-restore backups/meridian-<stamp>.dump
+```
+
+The target must be a `localhost` database whose name starts with
+`meridian_restore`; it is dropped and recreated. The command checks the
+dump's SHA-256 against the manifest, restores with `pg_restore
+--exit-on-error`, then requires the same revision, identical row counts
+(sessions: zero), an identical schema fingerprint and a balanced ledger.
+Drop the scratch database afterwards.
+
+## Retention
+
+Business records (users, markets, trades, positions, price history, ledger,
+candles, stats) are never deleted. Everything else that only grows has a
+policy, enforced by one hourly loop inside the API process
+([`app/retention.py`](../services/api/app/retention.py)), so it works on
+Render where no worker runs. Deletes are batched (`RETENTION_BATCH`, default
+1,000 rows per statement, `FOR UPDATE SKIP LOCKED`) and cut off by the
+database clock. Migration `m0012` indexes each purge's predicate.
+
+| table | kept for | setting (default) | why that is safe |
+|---|---|---|---|
+| `sessions` | until `expires_at` (30 days after sign-in) | `SESSION_MAX_AGE` | an expired session is rejected anyway |
+| `intel_artifacts` | 30 days | `INTEL_ARTIFACT_RETENTION_DAYS` (30) | only rows younger than `INTEL_CACHE_HOURS` (12 h) are ever read; the purge never cuts into that window |
+| `idempotency_keys` | 7 days | `IDEMPOTENCY_RETENTION_HOURS` (168, minimum 24) | the web client creates a fresh key per order click and keeps it only in memory, so a retry arrives within seconds; a key older than the window is treated as a new order |
+| `outbox_events` (published) | 7 days | `OUTBOX_RETENTION_DAYS` | the relay is done with them; lifecycle events are kept forever ([deploy.md](deploy.md)) |
+| `outbox_events` (never published) | kept | `OUTBOX_UNPUBLISHED_RETENTION_DAYS` (0 = off) | deletion is permanent; enable only if no relay will ever need them |
+
+A failure in one policy is logged (`meridian.retention`) and the others still
+run. API clients that send their own `Idempotency-Key` must not retry an order
+after the idempotency window.
+
+## Rolling out migrations to production
+
+Live is expected to be at `m0009`. Confirm with `check` first. The pending
+revisions differ in what they demand of the running code:
+
+| revision | change | compatible with the code already live? |
+|---|---|---|
+| `m0010` | unique `lower(display_name)`; renames clashes to `name 2`, `name 3`… (oldest account keeps its name) | yes: that code already expects it |
+| `m0011` | renames `sessions.token` → `token_hash` and hashes existing tokens in place, so current cookies stay valid | **no**: old code reads `token`, new code reads `token_hash` |
+| `m0012` | retention indexes only | yes |
+
+Order:
+
+1. **Prerequisites for the new release** (Phase 5): the Aiven CA is uploaded as
+   the Render secret file `aiven-ca.pem` and `PGSSLROOTCERT` is set. Without
+   it the new release cannot reach the database, fails its health check, and
+   Render keeps the old one running.
+2. **Check and back up:** `check`, then `backup`, then `verify-restore`. Keep
+   the `check` output for comparison.
+3. **`m0010` ahead of the release** (safe with the live code):
+   ```sh
+   (cd services/api && uv run alembic upgrade m0010)
+   uv run --project services/api python scripts/db-ops.py check   # duplicateNameGroups: 0
+   uv run --project services/api python scripts/db-ops.py profiles https://<app>.onrender.com
+   ```
+   `profiles` fetches every leaderboard trader's public profile (read-only
+   HTTP) and fails if any does not resolve.
+4. **Release, then `m0011` + `m0012` immediately.** Push the release and watch
+   the Render deploy. The moment it is live, run
+   `(cd services/api && uv run alembic upgrade head)`. Between those two moments
+   signed-in requests fail (the new code looks for `token_hash`); anonymous
+   pages keep working. Keep that gap to the seconds it takes to run the
+   command. Migrating first instead would break sign-in for the whole build.
+   This short gap is the accepted cost of not splitting `m0011` into an
+   expand/contract pair.
+5. **Verify:** `check` (revision `m0012`, nothing pending or missing, ledger
+   balanced), `profiles`, then by hand: an existing session is still signed in,
+   sign-out works, a new sign-in works, a trade settles.
+
+## Recovery and rollback
+
+**Application only, schema unchanged** (for example a bad frontend change):
+redeploy the previous release in Render (Deploys → previous deploy →
+Rollback, or revert the commit), then repeat the health and streaming checks.
+
+**Application across `m0011`:** the previous release cannot run on
+`token_hash`. Roll the database back first, then the code:
+
+```sh
+(cd services/api && uv run alembic downgrade m0010)   # drops m0012's indexes, reverts m0011
+```
+
+then roll the release back. Downgrading `m0011` deletes every session (a hash
+cannot be turned back into a token): everyone signs in again. Nothing else is
+lost.
+
+**`m0010`:** `downgrade m0009` only drops the unique index; renamed accounts
+keep their new names. Restoring the original names requires the pre-migration
+backup (below) or a targeted update from it.
+
+**Data loss or corruption:** stop writes first (suspend the Render service),
+then either restore Aiven's own backup through the Aiven console (fork or
+point-in-time restore, if your plan offers it), or restore a `db-ops.py` dump:
+
+1. `verify-restore` the chosen dump locally.
+2. Create a fresh database (or Aiven service) and restore into it with the
+   same command `verify-restore` uses:
+   `pg_restore --no-owner --no-privileges --exit-on-error --clean --if-exists --dbname=<db> <dump>`,
+   with the connection in `PG*` variables and a passfile, as `db-ops.py` sets them.
+3. Point `DATABASE_URL` in Render at it, deploy the release that matches the
+   dump's `revision` (or migrate forward to the release's revision), resume.
+4. Everyone signs in again (sessions are not in the dump). Trades after the
+   dump's timestamp are lost; the manifest's `createdAt` says from when.
+
+Run `check` against the recovered database before reopening it.

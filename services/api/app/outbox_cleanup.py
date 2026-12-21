@@ -4,7 +4,7 @@ Published rows are only useful until the relay (and any replay window) is
 done with them; left alone the table grows forever. `purge_published` deletes
 rows published longer ago than the retention window, in small batches so no
 single DELETE holds locks or bloats WAL. The relay calls it, and the API runs
-`cleanup_loop` in its lifespan.
+`cleanup_once` from its hourly retention loop (app/retention.py).
 
 A deploy with no relay (Render) never marks rows published, so for that case
 `purge_stale_unpublished` drops rows that were never published and are older
@@ -17,16 +17,12 @@ purged: the chart's open/close/resolved markers and the move explanations
 read them back from this table, and there are at most three per market.
 """
 
-import asyncio
-import logging
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 
 from app.config import settings
 from app.db import SessionFactory
-
-log = logging.getLogger("meridian.outbox")
 
 # kept forever: read back as chart markers and explanation context
 LIFECYCLE_EVENTS = ("MarketCreated", "MarketClosed", "MarketResolved")
@@ -78,18 +74,3 @@ async def purge_stale_unpublished(
 
 async def cleanup_once() -> int:
     return await purge_published() + await purge_stale_unpublished()
-
-
-async def cleanup_loop() -> None:
-    """Periodic purge for the API process. Never raises."""
-    interval = max(1.0, settings.outbox_cleanup_interval_s)
-    while True:
-        try:
-            n = await cleanup_once()
-            if n:
-                log.info("outbox cleanup removed %d rows", n)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.warning("outbox cleanup failed", exc_info=True)
-        await asyncio.sleep(interval)

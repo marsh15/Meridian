@@ -30,6 +30,14 @@ In order:
    URI. It looks like
    `postgres://avnadmin:…@pg-…aivencloud.com:…/defaultdb?sslmode=require`
    (Aiven's console may show `ssl-mode=` instead; both work).
+   Download the [Aiven project CA](https://aiven.io/docs/platform/concepts/tls-ssl-certificates)
+   and set `PGSSLROOTCERT` to its absolute path in the shell running the
+   preparation script. Before deploying, upload the certificate as a
+   [Render secret file](https://render.com/docs/configure-environment-variables)
+   named `aiven-ca.pem`. Confirm the runtime can read
+   `/etc/secrets/aiven-ca.pem` and that `PGSSLROOTCERT` points there.
+   Repeat this for any separate workers or migration jobs.
+
 3. Prepare the database (migrations + demo seed + a LISTEN/NOTIFY
    round-trip proof: the SSE backbone, verified before anything else):
 
@@ -37,16 +45,21 @@ In order:
    uv run --project services/api python scripts/prepare-remote-db.py
    ```
 
-   Paste the Aiven URI unchanged at the hidden prompt; the script accepts
+   Paste the Aiven URI unchanged at the hidden prompt (or export
+   `DATABASE_URL` first; the script refuses a URI passed as an argument,
+   because argv shows up in `ps` and shell history). It accepts
    `postgres://` and `postgresql://`, `ssl-mode=` and `sslmode=`, and adds
    `ssl=require` when the URI has no SSL parameter.
 4. Render: New → Blueprint → pick the repo; set `DATABASE_URL` as the one
    secret (the rest of the env comes from `render.yaml`:
    `SETTLEMENT_MODE=inline`, `COOKIE_SECURE=true`,
-   `TRUST_PROXY_HEADERS=true`, `REDIS_URL=""`). Paste the Aiven URI
+   `TRUST_PROXY_HEADERS=true`, `REDIS_URL=""`, `CORS_ORIGINS` pinned to the
+   service URL, `EXPOSE_API_DOCS=false`; change `CORS_ORIGINS` if your
+   service URL differs). Paste the Aiven URI
    unchanged: the app normalizes the scheme and the `sslmode` parameter.
-   Fallback if a connection error mentions SSL anyway: set it explicitly as
-   `postgresql+asyncpg://…?ssl=require`. Deploy.
+   For Aiven hostnames, the app enforces `verify-full` for both the ORM and
+   notification listener. If verification fails, check the hostname and CA
+   before deploying. See the [deployment validation record](phase-5-validation.md).
 5. Verify live:
 
    ```bash
@@ -62,11 +75,25 @@ In order:
    `CORS_ORIGINS` is not needed for the browser path; set it only if
    another origin must call the API directly.
 
-Database upgrades on later deploys: back up the database first, then re-run
-step 3 before deploying code that needs the migration. Migration `m0010`
-renames duplicate display names to enforce case-insensitive uniqueness;
-rolling back the application or migration does not restore those names.
+Database upgrades on later deploys follow
+[database-operations.md](database-operations.md): check, back up and
+verify the backup restores, then migrate in the order that runbook gives.
+`m0010` is safe to apply while the current release runs; `m0011` changes the
+session table the code reads, so it is applied the moment the matching
+release goes live, and rolling the application back across it means
+downgrading first (everyone signs in again). `m0010` renames duplicate
+display names; downgrading does not restore them, only the backup does.
+Do not re-run step 3 against a live database that serves an older release:
+it migrates straight to head.
 The demo seed is idempotent and skips an existing demo world.
+Check that any existing house account belongs to the system before seeding.
+Resolve ownership conflicts manually. The seed refuses to adopt a regular account.
+
+Keep Uvicorn's `--no-proxy-headers` flag on every entrypoint. With proxy trust
+disabled, requests through Next share its loopback rate limit. Enable
+`TRUST_PROXY_HEADERS` only behind a controlled edge that sets or appends the
+client address. Verify `TRUSTED_PROXY_HOPS` against the deployed chain, counting
+from the right. The API accepts that chain only from its loopback proxy.
 
 The Render profile does not run the Kafka relay, so unpublished outbox
 events accumulate by default. Monitor database usage. If this deployment
@@ -103,15 +130,17 @@ there).
 ```sh
 docker compose up -d --wait db
 docker build -t meridian-single .
-DB="postgresql+asyncpg://meridian:meridian@host.docker.internal:5434/meridian"
+# exported, then passed by name (`-e DATABASE_URL`): a value written into
+# the docker command line is visible in `ps` and shell history
+export DATABASE_URL="postgresql+asyncpg://meridian:meridian@host.docker.internal:5434/meridian"
 # the entrypoint deliberately runs no migrations, so apply them explicitly
 # before first boot (env flags go BEFORE the image name)
 docker run --rm --add-host=host.docker.internal:host-gateway \
-  --entrypoint sh -e DATABASE_URL="$DB" \
+  --entrypoint sh -e DATABASE_URL \
   meridian-single -c "cd /srv/api && .venv/bin/alembic upgrade head"
 docker run -d --name meridian-verify --add-host=host.docker.internal:host-gateway \
   -p 127.0.0.1:8400:3000 \
-  -e DATABASE_URL="$DB" -e SETTLEMENT_MODE=inline -e REDIS_URL="" \
+  -e DATABASE_URL -e SETTLEMENT_MODE=inline -e REDIS_URL="" \
   meridian-single
 curl -N localhost:8400/api/health                     # {"ok":true}
 curl -N -H 'Accept-Encoding: gzip' localhost:8400/api/markets/<slug>/stream  # ticks arrive unbuffered

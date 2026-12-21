@@ -10,7 +10,7 @@
 # interpreter symlink and script shebangs stay valid.
 
 # ---------- stage 1: workspace deps (pnpm, cached by lockfile) ----------
-FROM node:22-alpine AS web-deps
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS web-deps
 WORKDIR /repo
 RUN corepack enable
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
@@ -19,7 +19,7 @@ COPY packages/contracts/package.json packages/contracts/package.json
 RUN pnpm install --frozen-lockfile --ignore-scripts
 
 # ---------- stage 2: Next standalone build ----------
-FROM node:22-alpine AS web-build
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS web-build
 WORKDIR /repo
 RUN corepack enable
 COPY --from=web-deps /repo ./
@@ -32,10 +32,10 @@ COPY packages/contracts packages/contracts
 RUN pnpm --filter meridian-web exec next build
 
 # ---------- stage 3: API venv (uv-managed python, final paths) ----------
-FROM node:22-bookworm-slim AS api-deps
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS api-deps
 # pinned like every other tool in this file: release-phase migrations must
 # not depend on whenever the image was last built
-COPY --from=ghcr.io/astral-sh/uv:0.12.19 /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.12.19@sha256:04d046b13e60d6bcec73cbc5e1cad25d680dea90c8573340950a0ac2d1aef424 /uv /uvx /usr/local/bin/
 ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python \
     UV_COMPILE_BYTECODE=1
 # bytecode is compiled here, at build time: without it every cold start
@@ -47,7 +47,7 @@ COPY services/api/pyproject.toml services/api/uv.lock ./
 RUN uv sync --frozen --no-dev --no-editable
 
 # ---------- runtime ----------
-FROM node:22-bookworm-slim
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 WORKDIR /srv
 
 COPY --from=api-deps /opt/uv-python /opt/uv-python
@@ -66,12 +66,18 @@ COPY --from=web-build /repo/apps/web/.next/standalone /srv/web
 COPY --from=web-build /repo/apps/web/.next/static /srv/web/apps/web/.next/static
 
 COPY deploy/entrypoint.sh /srv/entrypoint.sh
-RUN chmod +x /srv/entrypoint.sh
 
-# least privilege: both servers only read /srv, so they run as a dedicated
-# non-root user (the entrypoint and children inherit it)
-RUN groupadd -r app && useradd -r -g app app
-RUN chown -R app:app /srv
+# least privilege: both servers run as a dedicated non-root user (the
+# entrypoint and children inherit it) that can read and execute /srv but
+# not write it, so a compromised process can't rewrite the app's code,
+# venv or bundle. Root keeps ownership; only Next's runtime cache (image
+# optimizer, fetch cache) is writable.
+RUN groupadd -r app && useradd -r -g app -d /nonexistent -s /usr/sbin/nologin app \
+ && chown -R root:root /srv /opt/uv-python \
+ && chmod -R u=rwX,go=rX /srv /opt/uv-python \
+ && chmod 0755 /srv/entrypoint.sh \
+ && mkdir -p /srv/web/apps/web/.next/cache \
+ && chown app:app /srv/web/apps/web/.next/cache
 USER app
 
 # goes through the Next server's /api/* rewrite to the API loopback, so it

@@ -5,6 +5,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.db import SessionFactory
+from app.security import session_digest
 
 
 async def current_user(request: Request) -> dict[str, Any] | None:
@@ -21,9 +22,9 @@ async def current_user(request: Request) -> dict[str, Any] | None:
                 text(
                     "SELECT u.id, u.email, u.display_name, u.balance_cents "
                     "FROM sessions s JOIN users u ON u.id = s.user_id "
-                    "WHERE s.token = :token AND s.expires_at > now()"
+                    "WHERE s.token_hash = :token AND NOT u.is_house AND s.expires_at > now()"
                 ),
-                {"token": token},
+                {"token": session_digest(token)},
             )
         ).first()
     return row._mapping if row else None

@@ -22,12 +22,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import ledger, metrics
-from app.amm import B, opening_q, price_yes, proceeds_for_shares, shares_for_dollars
+from app.amm import B, opening_q, price_yes, sell_cents, shares_for_dollars
 from app.config import CATEGORIES, settings
 from app.db import get_session
 from app.deps import current_user, require_user
 from app.events import record_event
-from app.ratelimit import create_market_limit, order_limit
+from app.ratelimit import aggregate_limit, create_market_limit, order_limit
 from app.redis import (
     MARKETS_CACHE_KEY,
     cache_get_json,
@@ -124,7 +124,7 @@ async def _history_page(
 
 @router.get("/markets")
 async def list_markets(session: AsyncSession = Depends(get_session)) -> dict:
-    # the hot read (home-page poll): every market plus its full price
+    # the hot read (home-page poll): every market with recent sparkline price
     # history. Served from Redis for cache_ttl_seconds — ticks keep clients
     # live over SSE, so a couple of seconds of list staleness is invisible.
     if (cached := await cache_get_json(MARKETS_CACHE_KEY)) is not None:
@@ -132,8 +132,13 @@ async def list_markets(session: AsyncSession = Depends(get_session)) -> dict:
     rows = (await session.execute(select_market(" ORDER BY m.created_at DESC"))).mappings().all()
     history = (
         await session.execute(
-            text("SELECT market_id, price_cents FROM price_history "
-                 "ORDER BY market_id, created_at, id")
+            text("""
+                SELECT m.id AS market_id, h.price_cents
+                FROM markets m CROSS JOIN LATERAL (
+                    SELECT price_cents, created_at, id FROM price_history
+                    WHERE market_id = m.id ORDER BY created_at DESC, id DESC LIMIT 64
+                ) h ORDER BY m.id, h.created_at, h.id
+            """)
         )
     ).mappings().all()
     by_market: dict[int, list[int]] = {}
@@ -355,6 +360,7 @@ BUCKET_LABELS = {"1h": "1 minute", "6h": "5 minutes", "1d": "15 minutes",
 @router.get("/markets/{slug}/candles")
 async def market_candles(
     slug: str,
+    request: Request,
     range: str = Query("1d", pattern="^(1h|6h|1d|1w|1m|all)$"),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
@@ -365,6 +371,8 @@ async def market_candles(
     if m is None:
         raise HTTPException(404, "Market not found.")
 
+    if range == "all":
+        await aggregate_limit(request)
     bucket, window = CHART_RANGES[range]
     params: dict[str, Any] = {"m": m["id"], "bucket": bucket}
     since_sql = ""
@@ -638,13 +646,12 @@ async def place_order(
                 raise HTTPException(400, "You do not have that many shares.")
             clamped = min(sell_shares, pos["shares"])
 
-            proceeds = proceeds_for_shares(m["q_yes"], m["q_no"], side, clamped)
-            amount_cents = round(float(proceeds) * 100)
+            amount_cents = sell_cents(m["q_yes"], m["q_no"], side, clamped)
             if amount_cents < 1:
                 # paying a guaranteed 1¢ would mint money out of escrow —
                 # dust positions are simply not sellable (resolution eats
                 # them anyway)
-                raise HTTPException(400, "Order too small — proceeds round to less than 1¢.")
+                raise HTTPException(400, "Order too small — proceeds are less than 1¢.")
             fill_shares = clamped
             fill_price_cents = round(Decimal(amount_cents) / clamped)
 
@@ -790,10 +797,8 @@ async def resolve_market(
             fresh = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
             response.status_code = 202
             return {"market": market_view(fresh), "settling": True}
-        except SettlementUnavailable as err:
-            raise HTTPException(503, str(err)) from err
-        except (RPCError, OSError) as err:
-            raise HTTPException(503, f"Settlement worker unreachable: {err}") from err
+        except (SettlementUnavailable, RPCError, OSError) as err:
+            raise HTTPException(503, "Settlement unavailable. Please retry shortly.") from err
         settled = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
         if settled is not None and settled["outcome"] not in (None, body.outcome):
             # the workflow keeps the first outcome it received; this request lost
@@ -824,7 +829,6 @@ async def health(session: AsyncSession = Depends(get_session)) -> dict:
         await session.execute(text("SELECT 1"))
         return {"ok": True}
     except Exception as err:
-        # the class name only (no DSN/credentials) so a wedged database is
-        # diagnosable from a curl; the full traceback goes to the log
+        # nothing about the driver reaches the client; the traceback is logged
         logger.exception("health check: database unreachable")
-        raise HTTPException(500, f"unhealthy: {type(err).__name__}") from err
+        raise HTTPException(500, "unhealthy: database unreachable") from err

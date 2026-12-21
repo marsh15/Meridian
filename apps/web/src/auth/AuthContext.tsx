@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -46,48 +47,82 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     qc.invalidateQueries({ queryKey: ["markets"] });
   }, [qc]);
 
+  const channel = useRef<BroadcastChannel | null>(null);
+  const identity = useRef<number | null>(null);
+  const revision = useRef(0);
+
+  const applyIdentity = useCallback((next: User | null) => {
+    revision.current++;
+    if (identity.current !== (next?.id ?? null)) {
+      // Drop viewer-specific data immediately, even if the next fetch fails.
+      qc.removeQueries({ queryKey: ["portfolio"] });
+      if (identity.current !== null) {
+        void qc.resetQueries({ queryKey: ["market"] });
+        void qc.resetQueries({ queryKey: ["markets"] });
+      } else {
+        refetchIdentityData();
+      }
+      identity.current = next?.id ?? null;
+      setModal(null);
+    }
+    setUser(next);
+  }, [qc, refetchIdentityData]);
+
+  const refreshUser = useCallback(async () => {
+    const request = ++revision.current;
+    try {
+      const { user } = await api.me();
+      if (request === revision.current) applyIdentity(user);
+    } catch {
+      // A temporary network failure doesn't mean the session expired.
+    } finally {
+      setReady(true);
+    }
+  }, [applyIdentity]);
+
   useEffect(() => {
-    api
-      .me()
-      .then(({ user }) => setUser(user))
-      .catch(() => setUser(null))
-      .finally(() => setReady(true));
-  }, []);
+    void refreshUser();
+    const sync = () => { if (!document.hidden) void refreshUser(); };
+    const bus = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("meridian-auth");
+    channel.current = bus;
+    if (bus) bus.onmessage = refreshUser;
+    document.addEventListener("visibilitychange", sync);
+    const timer = window.setInterval(sync, 60_000);
+    return () => {
+      revision.current++;
+      document.removeEventListener("visibilitychange", sync);
+      window.clearInterval(timer);
+      channel.current = null;
+      bus?.close();
+    };
+  }, [refreshUser]);
 
   const openAuth = useCallback((mode: AuthMode = "login") => setModal(mode), []);
   const closeAuth = useCallback(() => setModal(null), []);
 
-  const login = useCallback(
-    async (body: object) => {
-      const { user } = await api.login(body);
-      setUser(user);
-      setModal(null);
-      refetchIdentityData();
-    },
-    [refetchIdentityData],
-  );
+  const changeIdentity = useCallback((next: User | null) => {
+    applyIdentity(next);
+    setModal(null);
+    channel.current?.postMessage("refresh");
+  }, [applyIdentity]);
 
-  const signup = useCallback(
-    async (body: object) => {
-      const { user } = await api.signup(body);
-      setUser(user);
-      setModal(null);
-      refetchIdentityData();
-    },
-    [refetchIdentityData],
-  );
+  const login = useCallback(async (body: object) => {
+    changeIdentity((await api.login(body)).user);
+  }, [changeIdentity]);
+
+  const signup = useCallback(async (body: object) => {
+    changeIdentity((await api.signup(body)).user);
+  }, [changeIdentity]);
 
   const logout = useCallback(async () => {
     await api.logout();
-    setUser(null);
-    // the next viewer must never see this one's portfolio from cache
-    qc.removeQueries({ queryKey: ["portfolio"] });
-    qc.removeQueries({ queryKey: ["market"] });
-    qc.removeQueries({ queryKey: ["markets"] });
-  }, [qc]);
+    changeIdentity(null);
+  }, [changeIdentity]);
 
   const resetAccount = useCallback(async () => {
     const { user } = await api.resetAccount();
+    if (identity.current !== user?.id) return;
+    revision.current++;
     setUser(user);
     // the book was sold back server-side; the cached positions are fiction
     qc.invalidateQueries({ queryKey: ["portfolio"] });
@@ -98,16 +133,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
      refetching the whole session */
   const setBalanceCents = useCallback((balanceCents: number) => {
     setUser((u) => (u ? { ...u, balanceCents } : u));
-  }, []);
-
-  /* settlement credits arrive outside an order response — pull fresh state */
-  const refreshUser = useCallback(async () => {
-    try {
-      const { user } = await api.me();
-      setUser(user);
-    } catch {
-      /* keep whatever we had */
-    }
   }, []);
 
   const value = useMemo(

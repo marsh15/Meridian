@@ -13,10 +13,13 @@ import contextlib
 import json
 from collections.abc import AsyncIterator
 
+import anyio
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy import text
+from starlette.types import Receive, Scope, Send
 
+from app.config import settings
 from app.db import SessionFactory
 from app.fanout import tick_hub
 from app.views import market_status
@@ -34,6 +37,7 @@ HEADERS = {
 
 
 PING_S = 15.0
+SNAPSHOT_TIMEOUT_S = 5.0
 
 
 def _sse(data: dict) -> str:
@@ -41,16 +45,20 @@ def _sse(data: dict) -> str:
 
 
 async def _market_snapshot(slug: str) -> dict | None:
-    async with SessionFactory() as session:
-        row = (
-            await session.execute(
-                text(
-                    "SELECT slug, event_seq, q_yes, q_no, status, outcome, closes_at "
-                    "FROM markets WHERE slug = :slug"
-                ),
-                {"slug": slug},
-            )
-        ).first()
+    # Starlette cancels the stream at every await after disconnect. Shield the
+    # short read through session close, never the long-lived event loop.
+    with anyio.CancelScope(shield=True):
+        async with SessionFactory() as session, asyncio.timeout(SNAPSHOT_TIMEOUT_S):
+            row = (
+                await session.execute(
+                    text(
+                        "SELECT slug, event_seq, q_yes, q_no, status, outcome, closes_at "
+                        "FROM markets WHERE slug = :slug"
+                    ),
+                    {"slug": slug},
+                )
+            ).first()
+    await anyio.lowlevel.checkpoint_if_cancelled()
     if row is None:
         return None
     from app.amm import price_yes
@@ -69,7 +77,10 @@ async def _tick_stream(slug: str | None) -> AsyncIterator[str]:
         try:
             # subscribed before the snapshot, so nothing ticks in between
             if slug is not None:
-                snapshot = await _market_snapshot(slug)
+                try:
+                    snapshot = await _market_snapshot(slug)
+                except TimeoutError:
+                    return  # EventSource reconnects for a fresh snapshot
                 if snapshot is not None:
                     yield _sse(snapshot)
             # get_message handles its own timeout per call; wrapping an
@@ -108,7 +119,10 @@ async def _tick_stream(slug: str | None) -> AsyncIterator[str]:
             # The database listener is not ready; let EventSource retry.
             return
         if slug is not None:
-            snapshot = await _market_snapshot(slug)
+            try:
+                snapshot = await _market_snapshot(slug)
+            except TimeoutError:
+                return  # EventSource reconnects for a fresh snapshot
             if snapshot is not None:
                 yield _sse(snapshot)
         while True:
@@ -129,10 +143,25 @@ async def _tick_stream(slug: str | None) -> AsyncIterator[str]:
         tick_hub.unsubscribe_local(queue)
 
 
+class LimitedStream(StreamingResponse):
+    """Reserve before subscribing and release even on cancellation or send failure."""
+
+    active = 0
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if LimitedStream.active >= settings.max_sse_streams:
+            raise HTTPException(503, "Stream capacity reached.", headers={"Retry-After": "15"})
+        LimitedStream.active += 1
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            LimitedStream.active -= 1
+
+
 @router.get("/stream")
 async def stream_all() -> StreamingResponse:
     """Every market's ticks — used by the home page ticker tape."""
-    return StreamingResponse(_tick_stream(None), media_type="text/event-stream", headers=HEADERS)
+    return LimitedStream(_tick_stream(None), media_type="text/event-stream", headers=HEADERS)
 
 
 @router.get("/markets/{slug}/stream")
@@ -145,4 +174,4 @@ async def stream_market(slug: str) -> StreamingResponse:
         exists = await session.execute(text("SELECT 1 FROM markets WHERE slug = :s"), {"s": slug})
         if exists.first() is None:
             raise HTTPException(404, "Market not found.")
-    return StreamingResponse(_tick_stream(slug), media_type="text/event-stream", headers=HEADERS)
+    return LimitedStream(_tick_stream(slug), media_type="text/event-stream", headers=HEADERS)

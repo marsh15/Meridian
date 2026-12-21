@@ -4,12 +4,13 @@ One INCR + EXPIRE per request per scope. Windows are aligned to wall-clock
 epochs (no per-key timers), so a burst at a window edge can admit up to
 2×limit across two adjacent windows — acceptable for abuse prevention, not
 a quota system. Every failure mode (Redis disabled, Redis down, command
-error) fails open: a limiter outage must never take the API down. Without Redis (REDIS_URL
+error) falls back: a limiter outage must never take the API down. Without Redis (REDIS_URL
 empty or unreachable) an in-process fixed-window counter takes over: same
 limits, same 429 + Retry-After, but per-process — fine for a single-instance
 deploy, and bounded in memory (expired windows are pruned).
 """
 
+import ipaddress
 import threading
 import time
 
@@ -22,19 +23,21 @@ from app.deps import require_user
 
 
 def _client_ip(request: Request) -> str:
-    # Proxy headers are only honest when every request passes through a
-    # proxy we control that appends to them (Render's does). Gated by
-    # TRUST_PROXY_HEADERS — otherwise the socket peer is the only address a
-    # client can't spoof per request.
-    if settings.trust_proxy_headers and (xff := request.headers.get("x-forwarded-for")):
-        # Each proxy APPENDS the address it saw, so the leftmost entries
-        # are whatever the client chose to send. Count trusted hops from
-        # the right instead.
-        hops = [h.strip() for h in xff.split(",") if h.strip()]
-        if hops:
-            n = max(1, settings.trusted_proxy_hops)
-            return hops[max(0, len(hops) - n)]
-    return request.client.host if request.client else "unknown"
+    peer = request.client.host if request.client else "unknown"
+    if not settings.trust_proxy_headers:
+        return peer
+    # Uvicorn runs with --no-proxy-headers. Only the local Next proxy can
+    # supply the configured edge chain. Never guess when hops are missing.
+    try:
+        if not ipaddress.ip_address(peer).is_loopback:
+            return peer
+        chain = ",".join(request.headers.getlist("x-forwarded-for")).split(",")
+        hops = settings.trusted_proxy_hops
+        if 1 <= hops <= len(chain):
+            return str(ipaddress.ip_address(chain[-hops].strip()))
+    except ValueError:
+        pass
+    return peer
 
 
 # ---- in-process fallback (no Redis) ----
@@ -113,7 +116,19 @@ async def reset_limit(user: dict = Depends(require_user)) -> dict:
     return user
 
 
-async def intel_limit(user: dict = Depends(require_user)) -> dict:
-    """Briefs and explanations — each one costs an LLM call."""
+async def charge_intel(user: dict) -> None:
+    """Briefs and explanations: charged only when a model call will run.
+    Cache hits are free, so callers check the cache first."""
     await _enforce("intel", f"u{user['id']}", settings.intel_requests_per_hour, 3600)
+    await _enforce("intel_global", "all", settings.intel_global_per_hour, 3600)
+
+
+async def aggregate_limit(request: Request) -> None:
+    """One shared IP budget for expensive uncached reads."""
+    await _enforce("aggregates", _client_ip(request), settings.aggregate_reads_per_minute, 60)
+
+
+async def reconcile_limit(user: dict = Depends(require_user)) -> dict:
+    """Reconciliation runs full-table ledger aggregates."""
+    await _enforce("reconcile", f"u{user['id']}", settings.reconcile_requests_per_minute, 60)
     return user

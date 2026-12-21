@@ -25,7 +25,7 @@ class User(Base):
 class SessionToken(Base):
     __tablename__ = "sessions"
 
-    token: Mapped[str] = mapped_column(Text, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(Text, primary_key=True)
     user_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
@@ -36,7 +36,7 @@ class SessionToken(Base):
     # stops working when it expires, not never
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        server_default=text("now() + interval '30 days'"),
+        index=True, server_default=text("now() + interval '30 days'"),
         nullable=False,
     )
 

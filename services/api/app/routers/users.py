@@ -3,8 +3,8 @@
 Everything shown here is already public in the exchange (leaderboard P&L,
 recent trades, open positions appear in market holder lists); the page
 just assembles it per trader. House/demo traders (login-disabled accounts)
-appear on the leaderboard, so their profiles resolve too. Lookups resolve
-exact display names first, then slugified forms so URLs like /u/maya-chen work."""
+appear on the leaderboard, so their profiles resolve too. New links use stable IDs.
+Legacy links resolve exact names first, then unambiguous slugs."""
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
@@ -22,35 +22,37 @@ USER_CASH_SUM = (
 )
 
 
-def _escape_like(s: str) -> str:
-    # % and _ are wildcards in ILIKE — a trader literally named "_" must
-    # not match everyone
-    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-async def _find_user(session: AsyncSession, name: str) -> dict | None:
-    row = (
-        await session.execute(
-            text("SELECT id, display_name, created_at FROM users "
-                 "WHERE display_name ILIKE :n ESCAPE '\\' LIMIT 1"),
-            {"n": _escape_like(name.replace("-", " "))},
-        )
-    ).first()
-    if row is None:
-        row = (
-            await session.execute(
-                text("SELECT id, display_name, created_at FROM users "
-                     "WHERE lower(regexp_replace(display_name, '[^a-zA-Z0-9]+', '-', 'g')) "
-                     "= lower(:n) LIMIT 1"),
-                {"n": name},
-            )
-        ).first()
-    return dict(row._mapping) if row else None
+@router.get("/users/id/{user_id}")
+async def profile_by_id(user_id: int, session: AsyncSession = Depends(get_session)) -> dict:
+    if not 0 < user_id <= 2_147_483_647:
+        raise HTTPException(404, "Trader not found.")
+    user = (await session.execute(
+        text("SELECT id, display_name, created_at FROM users WHERE id=:id"),
+        {"id": user_id},
+    )).mappings().first()
+    return await _profile(session, user)
 
 
 @router.get("/users/{name}")
 async def user_profile(name: str, session: AsyncSession = Depends(get_session)) -> dict:
-    u = await _find_user(session, name)
+    user = (await session.execute(
+        text("SELECT id, display_name, created_at FROM users "
+             "WHERE lower(display_name) = lower(:n)"),
+        {"n": name},
+    )).mappings().first()
+    if user is None:
+        matches = (await session.execute(
+            text("SELECT id, display_name, created_at FROM users "
+                 "WHERE lower(regexp_replace(display_name, '[^a-zA-Z0-9]+', '-', 'g')) "
+                 "= lower(:n) LIMIT 2"),
+            {"n": name},
+        )).mappings().all()
+        if len(matches) == 1:
+            user = matches[0]
+    return await _profile(session, user)
+
+
+async def _profile(session: AsyncSession, u) -> dict:
     if u is None:
         raise HTTPException(404, "Trader not found.")
 

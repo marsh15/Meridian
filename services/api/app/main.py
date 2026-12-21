@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
@@ -9,8 +10,9 @@ from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.fanout import tick_hub
-from app.outbox_cleanup import cleanup_loop
+from app.http_security import DEFAULTS, SecurityHeadersMiddleware
 from app.redis import close_redis
+from app.retention import retention_loop
 from app.routers import auth, intel, ledger, markets, stream, users
 from app.telemetry import setup_telemetry
 
@@ -20,27 +22,46 @@ async def lifespan(_app: FastAPI):
     # one pg LISTEN → Redis PUBLISH bridge per process; SSE clients
     # subscribe to Redis instead of holding Postgres connections (ADR 0009)
     await tick_hub.start()
-    # bounded outbox even when no relay runs (Render): purge published rows
-    cleanup = asyncio.create_task(cleanup_loop()) if settings.outbox_cleanup_enabled else None
-    yield
-    if cleanup is not None:
-        cleanup.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await cleanup
-    await tick_hub.stop()
-    await close_redis()
+    # sessions, AI artifacts, idempotency keys and (when enabled) the
+    # published outbox are bounded even with no relay or worker (Render)
+    tasks = [asyncio.create_task(retention_loop())]
+    try:
+        yield
+    finally:
+        for task in tasks:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        await tick_hub.stop()
+        await close_redis()
 
 
-app = FastAPI(title="Meridian API", version="1.0.0", lifespan=lifespan)
+log = logging.getLogger("meridian.api")
+
+# Schema and docs UIs only when explicitly enabled (EXPOSE_API_DOCS=true).
+_docs = settings.expose_api_docs
+app = FastAPI(
+    title="Meridian API",
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url="/docs" if _docs else None,
+    redoc_url="/redoc" if _docs else None,
+    openapi_url="/openapi.json" if _docs else None,
+)
 
 setup_telemetry(app)
 
+app.add_middleware(SecurityHeadersMiddleware)
+# The browser normally reaches the API same-origin through the Next rewrite;
+# CORS only matters for an explicitly listed other origin. Exact origins,
+# and only the methods and headers the web client actually sends.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o for o in settings.cors_origins.split(",") if o],
+    allow_origins=settings.cors_origin_list,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "Idempotency-Key"],
+    expose_headers=["Retry-After"],
 )
 
 app.include_router(auth.router)
@@ -56,6 +77,16 @@ async def http_error(_request: Request, exc: HTTPException) -> JSONResponse:
     # exc.headers carries things like Retry-After on 429s
     return JSONResponse(
         status_code=exc.status_code, content={"error": exc.detail}, headers=exc.headers
+    )
+
+
+@app.exception_handler(Exception)
+async def server_error(request: Request, exc: Exception) -> JSONResponse:
+    # Runs in Starlette's outermost error middleware: tracebacks, SQL and
+    # driver messages go to the log only, never to the client.
+    log.error("unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
+    return JSONResponse(
+        status_code=500, content={"error": "Internal server error."}, headers=dict(DEFAULTS)
     )
 
 

@@ -4,7 +4,7 @@ import { useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/auth/AuthContext";
 import { api } from "@/lib/api";
-import { sharesForDollars, proceedsForShares } from "@/lib/amm";
+import { sharesForDollars, sellCents } from "@/lib/amm";
 import { idempotencyKey } from "@/lib/safeUrl";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import type { MarketDetail } from "@meridian/contracts";
@@ -71,15 +71,15 @@ export default function TradePanel({
     }
     const s = Number(sellShares);
     if (!(s > 0) || s > owned) return null;
-    const proceeds = proceedsForShares(yes, no, side, s);
-    return { shares: s, avgCents: Math.round((proceeds / s) * 100), cents: Math.round(proceeds * 100) };
+    const cents = sellCents(yes, no, side, s);
+    return { shares: s, avgCents: Math.round(cents / s), cents };
   }, [market.q, action, side, dollars, sellShares, owned]);
 
   const buyOk =
     action === "buy" &&
     Number(dollars) >= 1 &&
     Number(dollars) <= (user?.balanceCents ?? 0) / 100;
-  const sellOk = action === "sell" && Number(sellShares) > 0 && Number(sellShares) <= owned;
+  const sellOk = action === "sell" && estimate !== null && estimate.cents >= 1;
   const canSubmit = tradable && !!user && (action === "buy" ? buyOk : sellOk);
 
   async function submit() {
@@ -246,6 +246,9 @@ export default function TradePanel({
         </>
       )}
 
+      {action === "sell" && estimate && estimate.cents < 1 && (
+        <p className="form-error" role="alert">Sell enough shares to receive at least 1¢.</p>
+      )}
       <div className="summary">
         <div className="sum-row">
           <span>{action === "buy" ? "Est. shares" : "Shares"}</span>

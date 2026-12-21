@@ -9,7 +9,8 @@ import { fmtDate, fmtMoney, fmtVol, timeAgo } from "@/lib/format";
 import { Pnl, SideBadge, StatusPill, TableSkeleton } from "@/components/LedgerBits";
 
 export default function TraderPage() {
-  const params = useParams<{ name: string }>();
+  const params = useParams<{ name?: string; id?: string }>();
+  const id = params?.id;
   const raw = params?.name ?? null;
 
   const name = useMemo(() => {
@@ -22,9 +23,9 @@ export default function TraderPage() {
   }, [raw]);
 
   const { data, error, isLoading } = useQuery({
-    queryKey: ["user", name],
-    queryFn: () => api.userProfile(name as string),
-    enabled: !!name,
+    queryKey: ["user", id, name],
+    queryFn: () => id ? api.userProfileById(id) : api.userProfile(name as string),
+    enabled: !!id || !!name,
     retry: false,
   });
 
@@ -33,7 +34,7 @@ export default function TraderPage() {
       <main className="wrap notfound">
         <h2>Trader not found</h2>
         <p>
-          No account goes by &ldquo;{name}&rdquo; — it may have been renamed or
+          No account goes by &ldquo;{name ?? id}&rdquo; — it may have been renamed or
           never existed.
         </p>
         <div className="notfound-actions">

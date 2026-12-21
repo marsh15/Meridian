@@ -60,7 +60,7 @@ export default function LeaderboardPage() {
                     <th scope="row" className="ledger-market">
                       <Link
                         className="trader-link"
-                        href={`/u/${encodeURIComponent(e.trader)}`}
+                        href={`/u/id/${e.id}`}
                       >
                         {e.trader}
                       </Link>

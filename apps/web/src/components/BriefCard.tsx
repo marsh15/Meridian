@@ -48,7 +48,7 @@ export default function BriefCard({ slug }: { slug: string }) {
 
   // own query key (not under ["market", slug]): tick-driven invalidations
   // must not re-run the LLM-cached brief fetch
-  const { data: brief, isLoading, isError, error } = useQuery({
+  const { data: brief, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["brief", slug],
     queryFn: () => api.marketBrief(slug),
   });
@@ -194,10 +194,10 @@ export default function BriefCard({ slug }: { slug: string }) {
         </span>
         <button
           className="btn-mini"
-          onClick={() => generate.mutate()}
-          disabled={generate.isPending}
+          onClick={() => void refetch()}
+          disabled={isFetching}
         >
-          {generate.isPending ? "Generating… (~1 min)" : "Regenerate"}
+          {isFetching ? "Checking…" : "Check for updates"}
         </button>
       </div>
       {genError && <div className="intel-error">{genError}</div>}
