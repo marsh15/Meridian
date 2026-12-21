@@ -266,13 +266,17 @@ export default function TradePanel({
         </div>
       </div>
 
-      {!user ? (
+      {!tradable ? (
+        <button className="btn btn-primary btn-block" disabled>
+          {market.status === "resolved"
+            ? "Market resolved"
+            : market.status === "cancelled"
+              ? "Market cancelled"
+              : "Market closed"}
+        </button>
+      ) : !user ? (
         <button className="btn btn-primary btn-block" onClick={() => openAuth("signup")}>
           Sign in to trade
-        </button>
-      ) : !tradable ? (
-        <button className="btn btn-primary btn-block" disabled>
-          {market.status === "resolved" ? "Market resolved" : "Market closed"}
         </button>
       ) : (
         <button

@@ -29,6 +29,9 @@ export const MarketSummarySchema = z.object({
   volumeCents: z.number(),
   traders: z.number(),
   creatorName: z.string().nullable(),
+  /* open/closed markets: when the lifecycle sweep cancels and refunds the
+     market if it is still unresolved (docs/market-lifecycle.md) */
+  autoCancelAt: z.string().nullable().optional(),
 });
 
 export const MarketCardSchema = MarketSummarySchema.extend({
@@ -96,7 +99,7 @@ export const CandleSchema = z.object({
 // sharp candle-to-candle moves
 export const MarkerSchema = z.object({
   t: z.number(),
-  kind: z.enum(["open", "close", "resolved", "trade-large", "move"]),
+  kind: z.enum(["open", "close", "resolved", "cancelled", "trade-large", "move"]),
   dir: z.enum(["up", "down"]).optional(),
 });
 

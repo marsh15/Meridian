@@ -85,6 +85,9 @@ downgrading first (everyone signs in again). `m0010` renames duplicate
 display names; downgrading does not restore them, only the backup does.
 Do not re-run step 3 against a live database that serves an older release:
 it migrates straight to head.
+Releases from Phase 7 on cancel markets left unresolved 7 days past close,
+with refunds, within a minute of starting. Settle sample markets you want
+resolved first; see [market-lifecycle.md](market-lifecycle.md).
 The demo seed is idempotent and skips an existing demo world.
 Check that any existing house account belongs to the system before seeding.
 Resolve ownership conflicts manually. The seed refuses to adopt a regular account.

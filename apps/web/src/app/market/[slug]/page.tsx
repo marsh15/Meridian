@@ -94,10 +94,12 @@ export default function MarketDetail() {
 
   const up = market.change24h >= 0;
   const resolved = market.status === "resolved";
+  const cancelled = market.status === "cancelled";
+  const settled = resolved || cancelled;
   // status === "closed" is the server's word (sweeper transitioned it);
   // the clock check is a pre-sweep fallback for freshly expired markets
   const closed =
-    !resolved &&
+    !settled &&
     (market.status === "closed" ||
       new Date(market.closesAt).getTime() < Date.now());
 
@@ -114,10 +116,22 @@ export default function MarketDetail() {
           the other side expired worthless.
         </div>
       )}
+      {cancelled && (
+        <div className="banner neutral">
+          <b>Cancelled.</b> This market will not resolve. Every open position
+          was refunded what the trader still had in it.
+        </div>
+      )}
       {closed && (
         <div className="banner neutral">
           <b>Closed {fmtDate(market.closesAt)}.</b> Trading is paused —
           awaiting the creator&apos;s resolution.
+          {market.autoCancelAt && (
+            <>
+              {" "}If it is still unresolved on {fmtDate(market.autoCancelAt)},
+              it is cancelled and open positions are refunded.
+            </>
+          )}
         </div>
       )}
 
@@ -197,7 +211,7 @@ export default function MarketDetail() {
         <aside className="side-panel">
           <TradePanel market={market} onDone={onDone} setToast={setToast} />
           <PositionCard market={market} onDone={onDone} setToast={setToast} />
-          {market.isCreator && !resolved && (
+          {market.isCreator && !settled && (
             <ResolveCard slug={market.slug} onDone={onDone} setToast={setToast} />
           )}
           <div className="card stats-card">
@@ -318,7 +332,7 @@ function ResolveCard({
   onDone: () => void;
   setToast: (msg: string, isError?: boolean) => void;
 }) {
-  const [confirming, setConfirming] = useState<"yes" | "no" | null>(null);
+  const [confirming, setConfirming] = useState<"yes" | "no" | "void" | null>(null);
   const [settling, setSettling] = useState(false);
   const { refreshUser } = useAuth();
 
@@ -326,6 +340,18 @@ function ResolveCard({
     setToast(`Market resolved ${outcome.toUpperCase()}`);
     await refreshUser();
     onDone();
+  }
+
+  async function voidMarket() {
+    try {
+      await api.cancel(slug);
+      setConfirming(null);
+      setToast("Market cancelled. Open positions were refunded.");
+      await refreshUser();
+      onDone();
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : "Request failed", true);
+    }
   }
 
   async function resolve(outcome: "yes" | "no") {
@@ -362,6 +388,21 @@ function ResolveCard({
         <p className="resolve-q">
           Settling… this market will resolve shortly.
         </p>
+      ) : confirming === "void" ? (
+        <>
+          <p className="resolve-q">
+            Cancel this market as ambiguous? Every open position is refunded
+            what the trader still has in it, and it can never resolve.
+          </p>
+          <div className="resolve-btns">
+            <button className="btn-mini no" onClick={voidMarket}>
+              Confirm cancel
+            </button>
+            <button className="btn-mini" onClick={() => setConfirming(null)}>
+              Keep market
+            </button>
+          </div>
+        </>
       ) : confirming ? (
         <>
           <p className="resolve-q">
@@ -384,6 +425,9 @@ function ResolveCard({
           </button>
           <button className="btn-mini no" onClick={() => setConfirming("no")}>
             Resolve NO
+          </button>
+          <button className="btn-mini" onClick={() => setConfirming("void")}>
+            Void &amp; refund
           </button>
         </div>
       )}

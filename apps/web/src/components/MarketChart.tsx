@@ -232,6 +232,8 @@ export default function MarketChart({
             text: yes ? "Resolved YES" : "Resolved NO",
           };
         }
+        if (m.kind === "cancelled")
+          return { time: m.t as UTCTimestamp, position: "aboveBar", shape: "square", color: muted, text: "Cancelled" };
         if (m.kind === "trade-large") {
           const isUp = m.dir !== "down";
           return {

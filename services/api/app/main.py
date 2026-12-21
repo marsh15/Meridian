@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from app.config import settings
 from app.fanout import tick_hub
 from app.http_security import DEFAULTS, SecurityHeadersMiddleware
+from app.market_lifecycle import lifecycle_loop
 from app.redis import close_redis
 from app.retention import retention_loop
 from app.routers import auth, intel, ledger, markets, stream, users
@@ -24,7 +25,8 @@ async def lifespan(_app: FastAPI):
     await tick_hub.start()
     # sessions, AI artifacts, idempotency keys and (when enabled) the
     # published outbox are bounded even with no relay or worker (Render)
-    tasks = [asyncio.create_task(retention_loop())]
+    # due markets close and abandoned ones are refunded without a worker
+    tasks = [asyncio.create_task(retention_loop()), asyncio.create_task(lifecycle_loop())]
     try:
         yield
     finally:

@@ -1,13 +1,17 @@
 """Market lifecycle transitions (ADR 0008).
 
-close_market and settle_market are the only writers of the closed/resolved
-states. They are shared by the API (inline settlement mode) and the
+close_market, settle_market and cancel_market are the only writers of the
+closed/resolved/cancelled states. They are shared by the API (inline settlement mode) and the
 Temporal worker (its activities call them), so both paths produce
 identical state, events, and ledger postings. Each function owns its
 transaction and is idempotent under retry — Temporal activities may
 replay, and settle_market re-checks status under the market row lock.
 """
 
+import asyncio
+import logging
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
@@ -15,10 +19,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import ledger
 from app.amm import price_yes
+from app.config import settings
 from app.db import SessionFactory
 from app.events import record_event
 from app.redis import invalidate_markets_cache
 from app.views import market_view, select_market
+
+log = logging.getLogger("meridian.lifecycle")
 
 
 class LifecycleError(Exception):
@@ -92,6 +99,8 @@ async def settle_market(market_id: int, outcome: str) -> dict[str, Any]:
             if row is None:
                 raise LifecycleError("not_found")
             m = row._mapping
+            if m["status"] == "cancelled":
+                raise LifecycleError("cancelled")
             if m["status"] == "resolved":
                 if m["outcome"] != outcome:
                     raise LifecycleError("already_resolved")
@@ -139,8 +148,6 @@ async def settle_market(market_id: int, outcome: str) -> dict[str, Any]:
             ).mappings().all()
             payouts: list[tuple[int, int]] = []
             for p in winners:
-                from decimal import Decimal
-
                 payout = int(Decimal(p["shares"]) * 100)
                 await session.execute(
                     text("UPDATE users SET balance_cents = balance_cents + :pay WHERE id = :id"),
@@ -179,3 +186,149 @@ async def settle_market(market_id: int, outcome: str) -> dict[str, Any]:
         fresh = await _load_view(session, market_id)
     await invalidate_markets_cache()
     return {"market": market_view(fresh)}
+
+
+async def cancel_market(market_id: int, reason: str) -> dict[str, Any]:
+    """Void a market that will never resolve (abandoned past the grace
+    window, or cancelled by its creator as ambiguous). Every open position
+    is refunded its cost basis — what the trader still has at risk after
+    any sells — the book is cleared, the AMM price is left where it was,
+    and whatever escrow remains (LMSR subsidy or surplus) settles with the
+    system account exactly as settlement does. Idempotent: cancelling a
+    cancelled market returns its view; a resolved market is an error."""
+    memo = f"cancellation market {market_id}"
+    async with SessionFactory() as session:
+        async with session.begin():
+            row = (
+                await session.execute(
+                    text("SELECT * FROM markets WHERE id = :id FOR UPDATE"),
+                    {"id": market_id},
+                )
+            ).first()
+            if row is None:
+                raise LifecycleError("not_found")
+            m = row._mapping
+            if m["status"] == "resolved":
+                raise LifecycleError("already_resolved")
+            if m["status"] == "cancelled":
+                fresh = await _load_view(session, market_id)
+                return {"market": market_view(fresh)}
+
+            # same user → position lock order as settle_market and trading
+            holder_ids = (
+                await session.execute(
+                    text("SELECT DISTINCT user_id FROM positions "
+                         "WHERE market_id = :m AND (shares > 0 OR cost_cents > 0)"),
+                    {"m": market_id},
+                )
+            ).scalars().all()
+            if holder_ids:
+                await session.execute(
+                    text("SELECT id FROM users WHERE id = ANY(:ids) ORDER BY id FOR UPDATE"),
+                    {"ids": sorted(holder_ids)},
+                )
+            rows = (
+                await session.execute(
+                    text("SELECT user_id, cost_cents FROM positions "
+                         "WHERE market_id = :m AND (shares > 0 OR cost_cents > 0) "
+                         "ORDER BY user_id, side FOR UPDATE"),
+                    {"m": market_id},
+                )
+            ).mappings().all()
+            per_user: dict[int, int] = {}
+            for p in rows:
+                cost = max(int(p["cost_cents"]), 0)
+                per_user[p["user_id"]] = per_user.get(p["user_id"], 0) + cost
+            refunds = sorted((uid, amt) for uid, amt in per_user.items() if amt > 0)
+            for uid, amt in refunds:
+                await session.execute(
+                    text("UPDATE users SET balance_cents = balance_cents + :a WHERE id = :id"),
+                    {"a": amt, "id": uid},
+                )
+            await session.execute(
+                text("UPDATE positions SET shares = 0, cost_cents = 0 WHERE market_id = :m"),
+                {"m": market_id},
+            )
+            seq = (
+                await session.execute(
+                    text("UPDATE markets SET status = 'cancelled', outcome = NULL, "
+                         "event_seq = event_seq + 1 WHERE id = :id RETURNING event_seq"),
+                    {"id": market_id},
+                )
+            ).scalar_one()
+            await ledger.post_payouts(session, market_id, refunds, ref_type="refund", memo=memo)
+            residual = (
+                await session.execute(
+                    text("SELECT COALESCE(SUM(CASE WHEN e.direction = 'debit' "
+                         "THEN e.amount_cents ELSE -e.amount_cents END), 0) "
+                         "FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id "
+                         "WHERE a.kind = 'market_escrow' AND a.market_id = :m"),
+                    {"m": market_id},
+                )
+            ).scalar_one()
+            await ledger.clear_settled_escrow(session, market_id, int(residual), memo=memo)
+            await record_event(
+                session,
+                aggregate=f"market:{m['slug']}",
+                event_type="MarketCancelled",
+                payload={"slug": m["slug"], "seq": seq, "reason": reason,
+                         "tradersRefunded": len(refunds),
+                         "refundedCents": sum(a for _, a in refunds)},
+                notify={"type": "tick", "slug": m["slug"], "seq": seq,
+                        "price": round(price_yes(m["q_yes"], m["q_no"]) * 100),
+                        "status": "cancelled", "outcome": None},
+            )
+        fresh = await _load_view(session, market_id)
+    await invalidate_markets_cache()
+    return {"market": market_view(fresh)}
+
+
+async def sweep_once(now: datetime | None = None) -> dict[str, int]:
+    """One lifecycle pass. Inline mode has no workflow timer, so due markets
+    are closed here (recording MarketClosed for SSE and chart markers).
+    In both modes, markets still unresolved MARKET_ABANDON_AFTER_DAYS after
+    closing are cancelled with refunds. Safe to run in several processes at
+    once: each transition re-checks status under the market row lock."""
+    now = now or datetime.now(UTC)
+    abandon_before = now - timedelta(days=settings.market_abandon_after_days)
+    async with SessionFactory() as session:
+        due = [] if settings.settlement_mode == "temporal" else (
+            await session.execute(
+                text("SELECT id FROM markets WHERE status = 'open' AND closes_at <= :now "
+                     "ORDER BY closes_at LIMIT 100"),
+                {"now": now},
+            )
+        ).scalars().all()
+        abandoned = (
+            await session.execute(
+                text("SELECT id FROM markets WHERE status IN ('open', 'closed') "
+                     "AND closes_at <= :cutoff ORDER BY closes_at LIMIT 100"),
+                {"cutoff": abandon_before},
+            )
+        ).scalars().all()
+    closed = cancelled = 0
+    for market_id in due:
+        if market_id in abandoned:
+            continue
+        closed += int(await close_market(market_id))
+    for market_id in abandoned:
+        try:
+            await cancel_market(market_id, "abandoned")
+            cancelled += 1
+        except LifecycleError:
+            # resolved between the scan and the lock — nothing to do
+            pass
+    return {"closed": closed, "cancelled": cancelled}
+
+
+async def lifecycle_loop() -> None:
+    """Runs in the API process (Render has no worker). Never raises."""
+    interval = max(1.0, settings.lifecycle_sweep_interval_s)
+    while True:
+        try:
+            done = await sweep_once()
+            if any(done.values()):
+                log.info("lifecycle sweep %s", done)
+        except Exception:
+            log.exception("lifecycle sweep failed; retrying next interval")
+        await asyncio.sleep(interval)

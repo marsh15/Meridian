@@ -45,7 +45,7 @@ BEGIN
                         WHERE a.kind = 'user_cash' AND a.user_id = u.id);
     INSERT INTO ledger_accounts (kind, market_id)
       SELECT 'market_escrow', m.id FROM markets m
-      WHERE m.status <> 'resolved'
+      WHERE m.status NOT IN ('resolved', 'cancelled')
         AND EXISTS (SELECT 1 FROM trades t WHERE t.market_id = m.id)
         AND NOT EXISTS (SELECT 1 FROM ledger_accounts a
                         WHERE a.kind = 'market_escrow' AND a.market_id = m.id);
@@ -185,7 +185,7 @@ async def post_burn(session: AsyncSession, user_id: int, amount_cents: int, memo
 
 
 async def clear_settled_escrow(
-    session: AsyncSession, market_id: int, residual_cents: int
+    session: AsyncSession, market_id: int, residual_cents: int, *, memo: str | None = None
 ) -> None:
     """The system absorbs the LMSR subsidy or surplus at settlement."""
     if residual_cents == 0:
@@ -194,7 +194,7 @@ async def clear_settled_escrow(
     system_direction, escrow_direction, ref_type = (
         ("debit", "credit", "burn") if residual_cents > 0 else ("credit", "debit", "mint")
     )
-    memo = f"resolution market {market_id}"
+    memo = memo or f"resolution market {market_id}"
     await post_entries(session, new_transaction_id(), [
         Entry(KIND_SYSTEM, system_direction, amount, ref_type=ref_type, memo=memo),
         Entry(KIND_MARKET_ESCROW, escrow_direction, amount,
@@ -223,21 +223,24 @@ async def post_trade(
 
 
 async def post_payouts(
-    session: AsyncSession, market_id: int, payouts: list[tuple[int, int]]
+    session: AsyncSession, market_id: int, payouts: list[tuple[int, int]],
+    *, ref_type: str = "payout", memo: str | None = None,
 ) -> None:
-    """Resolution: winning shares become cash — one balanced transaction
-    with a debit leg per winner and a single escrow credit."""
+    """Resolution (or cancellation refunds, ref_type='refund'): escrow
+    becomes cash — one balanced transaction with a debit leg per trader
+    and a single escrow credit."""
     payouts = [(uid, amt) for uid, amt in payouts if amt > 0]
     if not payouts:
         return
+    memo = memo or f"resolution market {market_id}"
     legs = [
-        Entry(KIND_USER_CASH, "debit", amt, user_id=uid, ref_type="payout",
-              ref_market_id=market_id, memo=f"resolution market {market_id}")
+        Entry(KIND_USER_CASH, "debit", amt, user_id=uid, ref_type=ref_type,
+              ref_market_id=market_id, memo=memo)
         for uid, amt in payouts
     ]
     legs.append(Entry(
         KIND_MARKET_ESCROW, "credit", sum(amt for _, amt in payouts),
-        market_id=market_id, ref_type="payout", memo=f"resolution market {market_id}",
+        market_id=market_id, ref_type=ref_type, memo=memo,
     ))
     await post_entries(session, new_transaction_id(), legs)
 

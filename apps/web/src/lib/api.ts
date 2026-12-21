@@ -134,4 +134,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ outcome }),
     }),
+  cancel: (slug: string): Promise<ResolveResponse> =>
+    req(`/api/markets/${slug}/cancel`, (raw) => ResolveResponseSchema.parse(raw), {
+      method: "POST",
+    }),
 };

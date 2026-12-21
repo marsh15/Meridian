@@ -51,7 +51,7 @@ async def handle(session: AsyncSession, ev: Event) -> None:
         status = (await session.execute(
             text("SELECT status FROM markets WHERE id = :m"), {"m": ev["marketId"]}
         )).scalar_one_or_none()
-        if status == "resolved":
+        if status in ("resolved", "cancelled"):
             return
         await _upsert_candle(
             session, ev["marketId"], _minute(ev["occurredAt"]),

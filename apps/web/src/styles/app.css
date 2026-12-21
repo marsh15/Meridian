@@ -590,6 +590,14 @@ button {
   color: var(--accent-ink);
   background: var(--ink);
 }
+.badge.closed {
+  color: var(--accent-2);
+  background: var(--surface-2);
+}
+.badge.cancelled {
+  color: var(--muted);
+  background: var(--surface-2);
+}
 
 .mc-mid {
   display: flex;

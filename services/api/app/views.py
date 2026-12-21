@@ -2,7 +2,7 @@
 and marketView. Kept as SQL text because the shape (subqueries for volume,
 traders, 24h-ago price) is effectively a reporting view."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -41,6 +41,14 @@ def market_status(status: str, closes_at: datetime) -> str:
     return status
 
 
+def _auto_cancel_at(m: Any) -> str | None:
+    if m["status"] not in ("open", "closed") or not hasattr(m["closes_at"], "isoformat"):
+        return None
+    from app.config import settings
+
+    return (m["closes_at"] + timedelta(days=settings.market_abandon_after_days)).isoformat()
+
+
 def market_view(m: Any, **extras: Any) -> dict:
     """m: row mapping with the MARKET_SELECT columns."""
     price = _price_cents(m)
@@ -64,6 +72,7 @@ def market_view(m: Any, **extras: Any) -> dict:
         "volumeCents": int(m["seed_volume_cents"]) + int(m["trade_volume_cents"] or 0),
         "traders": int(m["seed_traders"]) + int(m["trade_traders"] or 0),
         "creatorName": m["creator_name"],
+        "autoCancelAt": _auto_cancel_at(m),
     }
     view.update(extras)
     return view

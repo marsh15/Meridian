@@ -140,6 +140,12 @@ class Settings(BaseSettings):
     # Retention (app/retention.py, docs/database-operations.md). One loop in
     # the API process runs every policy at this interval.
     retention_interval_s: float = 3600.0
+    # Market lifecycle sweep (app/market_lifecycle.py): closes due markets
+    # when no Temporal worker owns the timer (inline mode) and cancels
+    # markets left unresolved this long after closing, refunding traders'
+    # cost basis (docs/market-lifecycle.md).
+    lifecycle_sweep_interval_s: float = 60.0
+    market_abandon_after_days: float = 7.0
     retention_batch: int = 1000
     # AI briefs/explanations: only rows inside intel_cache_hours are read;
     # older ones are kept this long for debugging, then deleted
@@ -152,6 +158,13 @@ class Settings(BaseSettings):
     def _replay_window(cls, v: float) -> float:
         if v < 24:
             raise ValueError("IDEMPOTENCY_RETENTION_HOURS must be at least 24")
+        return v
+
+    @field_validator("market_abandon_after_days")
+    @classmethod
+    def _abandon_window(cls, v: float) -> float:
+        if v < 1:
+            raise ValueError("MARKET_ABANDON_AFTER_DAYS must be at least 1")
         return v
 
     @field_validator("retention_batch")

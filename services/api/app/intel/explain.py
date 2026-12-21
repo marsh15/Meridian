@@ -58,7 +58,8 @@ async def _window_data(session: AsyncSession, market_id: int, since: datetime) -
         await session.execute(
             text("SELECT event_type, created_at FROM outbox_events "
                  "WHERE aggregate = (SELECT 'market:' || slug FROM markets WHERE id = :m) "
-                 "AND event_type IN ('MarketCreated', 'MarketClosed', 'MarketResolved') "
+                 "AND event_type IN ('MarketCreated', 'MarketClosed', 'MarketResolved', "
+                 "'MarketCancelled') "
                  "AND created_at >= :s ORDER BY created_at"),
             {"m": market_id, "s": since},
         )

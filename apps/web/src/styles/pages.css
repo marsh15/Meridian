@@ -208,6 +208,11 @@
   color: var(--accent-2);
   background: var(--surface-2);
 }
+.status-pill.cancelled {
+  border-color: var(--border-strong);
+  color: var(--muted);
+  background: var(--surface-2);
+}
 .status-pill.resolved {
   border-color: transparent;
   color: var(--accent-ink);

@@ -52,6 +52,7 @@ export function StatusPill({ status, outcome }: { status: string; outcome?: stri
       </span>
     );
   }
+  if (status === "cancelled") return <span className="status-pill cancelled">Cancelled · refunded</span>;
   if (status === "closed") return <span className="status-pill closed">Closed</span>;
   return <span className="status-pill open">Open</span>;
 }

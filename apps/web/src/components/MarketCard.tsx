@@ -16,7 +16,7 @@ export default function MarketCard({
   return (
     <Link
       href={`/market/${market.slug}`}
-      className={`card market-card ${resolved ? "is-resolved" : ""}`}
+      className={`card market-card ${resolved || market.status === "cancelled" ? "is-resolved" : ""}`}
       style={{ animationDelay: `${Math.min(index, 10) * 40}ms` }}
     >
       <div className="mc-top">
@@ -25,6 +25,10 @@ export default function MarketCard({
           <span className="badge resolved">
             Resolved {market.outcome === "yes" ? "YES" : "NO"}
           </span>
+        ) : market.status === "cancelled" ? (
+          <span className="badge cancelled">Cancelled</span>
+        ) : market.status === "closed" ? (
+          <span className="badge closed">Closed</span>
         ) : (
           <span className={`badge ${up ? "up" : "down"}`}>
             {up ? "▲" : "▼"} {Math.abs(market.change24h)}¢

@@ -423,7 +423,7 @@ async def market_candles(
         await session.execute(
             text("SELECT event_type, created_at FROM outbox_events "
                  "WHERE aggregate = :a AND event_type IN ('MarketCreated', 'MarketClosed', "
-                 "'MarketResolved') ORDER BY created_at"),
+                 "'MarketResolved', 'MarketCancelled') ORDER BY created_at"),
             {"a": f"market:{slug}"},
         )
     ).mappings().all()
@@ -432,6 +432,7 @@ async def market_candles(
             "t": int(r["created_at"].timestamp()),
             "kind": {
                 "MarketCreated": "open", "MarketClosed": "close", "MarketResolved": "resolved",
+                "MarketCancelled": "cancelled",
             }[r["event_type"]],
         }
         for r in marker_rows
@@ -587,6 +588,8 @@ async def place_order(
 
         if m["status"] == "resolved":
             raise HTTPException(400, f"This market resolved {m['outcome']}. No more trading.")
+        if m["status"] == "cancelled":
+            raise HTTPException(400, "This market was cancelled and refunded. No more trading.")
         if m["status"] != "open" or m["closes_at"] < datetime.now(UTC):
             raise HTTPException(400, "This market has closed. Awaiting resolution.")
 
@@ -777,6 +780,8 @@ async def resolve_market(
         raise HTTPException(403, "Only the market creator can resolve.")
     if m["status"] == "resolved":
         raise HTTPException(400, "Market is already resolved.")
+    if m["status"] == "cancelled":
+        raise HTTPException(400, "Market was cancelled and refunded.")
 
     # settlement is durable execution (ADR 0008): the workflow owns
     # resolution → settlement → payout → notify. "inline" mode runs the
@@ -812,10 +817,39 @@ async def resolve_market(
         except LifecycleError as err:
             if err.reason == "not_found":
                 raise HTTPException(404, "Market not found.") from err
+            if err.reason == "cancelled":
+                raise HTTPException(400, "Market was cancelled and refunded.") from err
             raise HTTPException(400, "Market is already resolved.") from err
 
     fresh = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
     return {"market": market_view(fresh)}
+
+
+@router.post("/markets/{slug}/cancel")
+async def cancel_market_route(
+    slug: str,
+    user: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Creator voids an ambiguous market: every position is refunded its
+    cost basis (docs/market-lifecycle.md). Markets left unresolved past the
+    abandonment window are cancelled the same way by the lifecycle sweep."""
+    m = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
+    if m is None:
+        raise HTTPException(404, "Market not found.")
+    if m["creator_id"] != user["id"]:
+        raise HTTPException(403, "Only the market creator can cancel.")
+    if m["status"] == "resolved":
+        raise HTTPException(400, "Market is already resolved.")
+
+    from app.market_lifecycle import LifecycleError, cancel_market
+
+    try:
+        return await cancel_market(m["id"], "creator")
+    except LifecycleError as err:
+        if err.reason == "not_found":
+            raise HTTPException(404, "Market not found.") from err
+        raise HTTPException(400, "Market is already resolved.") from err
 
 
 @router.get("/categories")

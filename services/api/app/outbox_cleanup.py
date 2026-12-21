@@ -12,7 +12,8 @@ than a (much longer) window. It runs only from the API loop, never the relay,
 and is disabled by default. Enable it only when losing unpublished events is
 acceptable and no relay depends on them.
 
-Lifecycle events (MarketCreated / MarketClosed / MarketResolved) are never
+Lifecycle events (MarketCreated / MarketClosed / MarketResolved /
+MarketCancelled) are never
 purged: the chart's open/close/resolved markers and the move explanations
 read them back from this table, and there are at most three per market.
 """
@@ -25,7 +26,7 @@ from app.config import settings
 from app.db import SessionFactory
 
 # kept forever: read back as chart markers and explanation context
-LIFECYCLE_EVENTS = ("MarketCreated", "MarketClosed", "MarketResolved")
+LIFECYCLE_EVENTS = ("MarketCreated", "MarketClosed", "MarketResolved", "MarketCancelled")
 _KEEP = "event_type NOT IN ({})".format(", ".join(f"'{e}'" for e in LIFECYCLE_EVENTS))
 _PUBLISHED = f"published_at IS NOT NULL AND published_at < :cutoff AND {_KEEP}"
 _UNPUBLISHED = f"published_at IS NULL AND created_at < :cutoff AND {_KEEP}"

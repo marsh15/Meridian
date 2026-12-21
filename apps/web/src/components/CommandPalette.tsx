@@ -128,8 +128,12 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
           kind: "market",
           label: m.question,
           ticker: m.ticker,
-          right: resolved ? `Resolved ${m.outcome === "yes" ? "YES" : "NO"}` : `${m.price}¢`,
-          priceClass: !resolved,
+          right: resolved
+            ? `Resolved ${m.outcome === "yes" ? "YES" : "NO"}`
+            : m.status === "cancelled"
+              ? "Cancelled"
+              : `${m.price}¢`,
+          priceClass: !resolved && m.status !== "cancelled",
           path: `/market/${m.slug}`,
         });
       }

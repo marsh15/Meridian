@@ -29,7 +29,7 @@ IDLE_SLEEP = 0.25
 LAG_INTERVAL = 2.0
 PURGE_INTERVAL = 600.0
 
-_MARKET_EVENTS = {"MarketCreated", "MarketResolved", "MarketClosed"}
+_MARKET_EVENTS = {"MarketCreated", "MarketResolved", "MarketClosed", "MarketCancelled"}
 
 # outbox lag, refreshed by the pump loop and read by the gauge at collection
 lag_state: dict[str, float] = {"pending": 0, "oldest_age_s": 0.0}

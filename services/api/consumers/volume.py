@@ -45,6 +45,12 @@ async def handle(session: AsyncSession, ev: Event) -> None:
                  "WHERE market_id = :m"),
             {"m": market_id},
         )
+    elif etype == "MarketCancelled":
+        await session.execute(
+            text("UPDATE market_stats SET status = 'cancelled', updated_at = now() "
+                 "WHERE market_id = :m"),
+            {"m": market_id},
+        )
     elif etype == "MarketResolved":
         await session.execute(
             text("UPDATE market_stats SET status = 'resolved', outcome = :o, "
