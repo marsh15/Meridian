@@ -26,7 +26,9 @@ export function AnimatedNumber({
 }) {
   const reduce = useReducedMotion();
   const mv = useMotionValue(value);
-  const spring = useSpring(mv, { stiffness: 140, damping: 22 });
+  // damping >= 2 * sqrt(stiffness): any less and the number swings past its
+  // target, showing for a moment money the trader doesn't have
+  const spring = useSpring(mv, { stiffness: 140, damping: 24 });
   const text = useTransform(spring, (v) => format(v));
   const [dir, setDir] = useState<"up" | "down" | null>(null);
   const prev = useRef(value);

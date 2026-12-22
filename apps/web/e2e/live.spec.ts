@@ -1,41 +1,10 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-
-const PASSWORD = "meridian-e2e";
-const unique = () => `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-
-async function account(api: APIRequestContext, baseURL: string, label: string) {
-  const id = unique();
-  const r = await api.post("/api/auth/signup", {
-    headers: { Origin: baseURL },
-    data: { email: `${label}-${id}@example.com`, password: PASSWORD, displayName: `${label} ${id}` },
-  });
-  expect(r.ok(), await r.text()).toBe(true);
-}
-
-/** A market made by someone else, and a signed-in page that may trade it. */
-async function traderOnFreshMarket(page: Page, creator: APIRequestContext, baseURL: string) {
-  await account(creator, baseURL, "maker");
-  const r = await creator.post("/api/markets", {
-    headers: { Origin: baseURL },
-    data: {
-      question: `Will live test ${unique()} pass today?`,
-      category: "Science",
-      closesAt: new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10),
-      initialYes: 50,
-    },
-  });
-  expect(r.ok(), await r.text()).toBe(true);
-  const slug: string = (await r.json()).market.slug;
-  await account(page.request, baseURL, "trader");
-  await page.goto(`/market/${slug}`);
-  await expect(page.getByTitle("Virtual balance")).toContainText("$1,000.00");
-  return slug;
-}
+import { expect, test } from "@playwright/test";
+import { account, traderOnFreshMarket } from "./helpers";
 
 test("another trader's fill and the settlement arrive live", async ({ page, playwright, baseURL }) => {
   const creator = await playwright.request.newContext({ baseURL });
   const other = await playwright.request.newContext({ baseURL });
-  const slug = await traderOnFreshMarket(page, creator, baseURL!);
+  const { slug } = await traderOnFreshMarket(page, creator, baseURL!);
   const streams: string[] = [];
   page.on("request", (r) => {
     if (r.url().endsWith("/stream")) streams.push(new URL(r.url()).pathname);

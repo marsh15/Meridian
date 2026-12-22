@@ -1,14 +1,15 @@
 """Full pipeline against a live broker: trade → outbox → relay → Kafka →
-consumers → read models. Skips when Kafka isn't running (e.g. CI), which
-is safe: every DB-side behavior is covered by test_relay/test_consumers;
-this test only proves the Kafka plumbing (producer, consumer groups,
-offsets) wires those pieces together.
+consumers → read models, and a consumer that outlives a database outage.
+Skips on a machine without Kafka: every DB-side behavior is covered by
+test_relay/test_consumers. CI sets REQUIRE_KAFKA, so there a missing broker
+fails the run instead of quietly dropping these tests.
 
 Each test uses its own throwaway topics, so residue from dev-world events
 never reaches the test database's foreign keys."""
 
 import asyncio
 import contextlib
+import os
 import socket
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -38,7 +39,8 @@ def _kafka_up() -> bool:
 
 
 pytestmark = pytest.mark.skipif(
-    not _kafka_up(), reason="Kafka not running — `docker compose up -d kafka`"
+    not _kafka_up() and not os.environ.get("REQUIRE_KAFKA"),
+    reason="Kafka not running — `docker compose up -d kafka`"
 )
 
 

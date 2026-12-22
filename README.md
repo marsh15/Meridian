@@ -120,12 +120,14 @@ contract (dual-write avoidance, at-least-once, effectively-once
 application, DLQ policy) is [docs/failure-model.md](docs/failure-model.md).
 
 CI (`.github/workflows/ci.yml`) runs on every push to `main` and on pull
-requests: API ruff + pytest against Postgres, web tsc + Vitest + the
+requests: API ruff + pytest against Postgres and Kafka (including the
+migrations, applied to a database with a history), web tsc + Vitest + the
 production build, the Playwright specs in Chromium against the deployed
 profile (`scripts/e2e-stack.sh`: Postgres only), and a Docker build of the
-deploy image that is then booted and checked (`scripts/image-smoke.sh`, no
-push). The Kafka pipeline test skips itself in CI because no broker runs
-there.
+deploy image, booted and probed by `scripts/image-smoke.sh` (no push). A
+failed run keeps its test results, screenshots, videos and traces for a week.
+The `release gate` check passes only when all of these did, and Render
+deploys `main` only after CI passes (`autoDeployTrigger: checksPass`).
 
 ## Performance
 

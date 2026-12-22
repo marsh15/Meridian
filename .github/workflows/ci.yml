@@ -40,8 +40,20 @@ jobs:
           --health-interval 3s
           --health-timeout 3s
           --health-retries 15
+      # the image's defaults are one broker on localhost:9092
+      kafka:
+        image: apache/kafka:3.9.0@sha256:fbc7d7c428e3755cf36518d4976596002477e4c052d1f80b5b9eafd06d0fff2f
+        ports:
+          - 9092:9092
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 20
     env:
       TEST_DATABASE_URL: postgresql+asyncpg://meridian:meridian@localhost:5432/meridian_test
+      # the Kafka tests skip themselves on a laptop without a broker, not here
+      REQUIRE_KAFKA: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -66,7 +78,15 @@ jobs:
         run: uv run ruff check .
 
       - name: Test
-        run: uv run pytest -q
+        run: uv run pytest -q --durations=10 --junitxml=pytest-results.xml
+
+      - name: Keep the results of a failed run
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pytest-results
+          path: services/api/pytest-results.xml
+          retention-days: 7
 
   web:
     name: web — tsc + vitest + build
@@ -145,12 +165,17 @@ jobs:
       - name: Browser tests
         run: pnpm --filter meridian-web test:e2e
 
-      - name: Keep traces of failed tests
-        if: failure()
+      # screenshot, video and trace of each failed test, and the HTML report.
+      # cancelled() covers a job that ran out of time.
+      - name: Keep the evidence of a failed run
+        if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: playwright-traces
-          path: apps/web/test-results
+          name: playwright-failures
+          path: |
+            apps/web/test-results
+            apps/web/playwright-report
+          if-no-files-found: ignore
           retention-days: 7
 
   docker:
@@ -192,3 +217,20 @@ jobs:
       # empty database: catches what a successful build can't
       - name: Smoke-test the image
         run: ./scripts/image-smoke.sh meridian:ci
+
+  # The one check to require on main: it stays the same when jobs are added or
+  # renamed. always() matters: a job skipped because of a failure upstream
+  # counts as passed, both for GitHub and for Render.
+  release-gate:
+    name: release gate
+    if: always()
+    needs: [api, web, e2e, docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do test "$result" = success; done

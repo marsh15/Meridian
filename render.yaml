@@ -14,7 +14,8 @@ services:
     name: meridian
     runtime: docker
     plan: free
-    autoDeployTrigger: commit
+    # a push to main deploys only once every CI check on that commit passed
+    autoDeployTrigger: checksPass
     healthCheckPath: /api/health
     envVars:
       - key: DATABASE_URL   # Aiven URI, set in the dashboard (secret)

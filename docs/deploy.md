@@ -25,7 +25,14 @@ pre-deploy hooks, so migrations are applied from your machine
 In order:
 
 1. GitHub: push the repo; Render deploys from it (`render.yaml` is the
-   Blueprint at the repo root).
+   Blueprint at the repo root), and only once every CI check on the commit
+   has passed (`autoDeployTrigger: checksPass`). A service created by hand
+   does not read the Blueprint: set Settings → Build & Deploy → Auto-Deploy
+   to "After CI Checks Pass" there.
+   The half-hourly site monitor reports on the newest `main` commit too, so
+   a failing monitor run (the site is down, or the live release has no
+   `/api/status` yet) can hold a good release back. If `release gate` is
+   green, deploy it by hand: Manual Deploy → Deploy latest commit.
 2. Aiven: create a free PostgreSQL service (PG 16) and copy the service
    URI. It looks like
    `postgres://avnadmin:…@pg-…aivencloud.com:…/defaultdb?sslmode=require`

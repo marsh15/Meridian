@@ -106,7 +106,8 @@ system intact; that boundary held.
 
 ## Left before v1.0
 
-- [x] CI: browser tests, image build and image smoke test pass on GitHub.
+- [x] CI: browser tests, image smoke test and Kafka tests on every pull
+      request; Render deploys only a commit whose checks passed.
 - [x] CI: those checks are required before anything reaches `main`.
 - [ ] Release: back up the live database, then apply the pending migrations
       in the order [database-operations.md](database-operations.md) gives.

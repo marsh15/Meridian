@@ -12,6 +12,11 @@ export default defineConfig({
   // one retry absorbs a genuine one-off (cold DB pool, slow CI box); the
   // flow itself is deterministic against a production build
   retries: process.env.CI ? 1 : 0,
+  // a stray test.only would pass CI with one test run
+  forbidOnly: !!process.env.CI,
+  reporter: process.env.CI
+    ? [["list"], ["github"], ["html", { open: "never" }]]
+    : "list",
   timeout: 120_000,
   expect: {
     timeout: 15_000,
@@ -30,6 +35,8 @@ export default defineConfig({
     actionTimeout: 15_000,
     navigationTimeout: 30_000,
     trace: "retain-on-failure",
+    screenshot: "only-on-failure",
+    video: process.env.CI ? "retain-on-failure" : "off",
   },
   webServer: {
     // Repo-root orchestration: Postgres + migrations + seed + API + web,
@@ -41,5 +48,7 @@ export default defineConfig({
     url: `http://localhost:${port}/api/health`,
     reuseExistingServer: !process.env.CI,
     timeout: 480_000,
+    // the API's log lines belong next to the test that failed
+    stdout: process.env.CI ? "pipe" : "ignore",
   },
 });
