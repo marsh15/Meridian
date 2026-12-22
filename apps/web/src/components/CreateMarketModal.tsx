@@ -45,9 +45,10 @@ export default function CreateMarketModal({ onClose }: { onClose: () => void }) 
         resolution: form.get("resolution"),
         initialYes: Number(initialYes),
       });
-      // the grid, palette, and categories page all read ["markets"]; a fresh
+      // the grid and palette read ["markets"], the index ["categories"]; a fresh
       // market must appear there even inside the 5s staleTime window
       qc.invalidateQueries({ queryKey: ["markets"] });
+      qc.invalidateQueries({ queryKey: ["categories"] });
       onClose();
       router.push(`/market/${market.slug}`);
     } catch (err) {

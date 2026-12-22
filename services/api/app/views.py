@@ -11,15 +11,18 @@ from sqlalchemy import text
 MARKET_SELECT_SQL = """
     SELECT m.*,
       u.display_name AS creator_name,
-      COALESCE((SELECT SUM(amount_cents) FROM trades t WHERE t.market_id = m.id), 0)
-        AS trade_volume_cents,
-      (SELECT COUNT(DISTINCT user_id) FROM trades t WHERE t.market_id = m.id)
-        AS trade_traders,
+      activity.trade_volume_cents,
+      activity.trade_traders,
       (SELECT price_cents FROM price_history h
          WHERE h.market_id = m.id AND h.created_at <= now() - interval '24 hours'
          ORDER BY h.created_at DESC, h.id DESC LIMIT 1) AS price_24h_ago
     FROM markets m
     LEFT JOIN users u ON u.id = m.creator_id
+    CROSS JOIN LATERAL (
+      SELECT COALESCE(SUM(amount_cents), 0) AS trade_volume_cents,
+             COUNT(DISTINCT user_id) AS trade_traders
+      FROM trades t WHERE t.market_id = m.id
+    ) activity
 """
 
 
@@ -75,6 +78,14 @@ def market_view(m: Any, **extras: Any) -> dict:
         "autoCancelAt": _auto_cancel_at(m),
     }
     view.update(extras)
+    return view
+
+
+def market_card(m: Any, history: list[int]) -> dict:
+    """The list shape: no long text (up to 4,000 characters per market that
+    no card shows; the market page loads it) and a short price series."""
+    view = market_view(m, history=history)
+    del view["description"], view["resolution"]
     return view
 
 

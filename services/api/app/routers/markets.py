@@ -3,6 +3,7 @@ of the Express endpoints in server/index.js. Trades serialize on row locks
 (market → user → position) inside one transaction; every fill writes a
 transactional-outbox event and fires pg_notify for the SSE stream."""
 
+import asyncio
 import hashlib
 import itertools
 import json
@@ -34,7 +35,7 @@ from app.redis import (
     cache_set_json,
     invalidate_markets_cache,
 )
-from app.views import decimal_shares, market_view, select_market
+from app.views import decimal_shares, market_card, market_view, select_market
 
 logger = logging.getLogger(__name__)
 
@@ -122,32 +123,150 @@ async def _history_page(
 # ------------------------------ list + create ------------------------------
 
 
-@router.get("/markets")
-async def list_markets(session: AsyncSession = Depends(get_session)) -> dict:
-    # the hot read (home-page poll): every market with recent sparkline price
-    # history. Served from Redis for cache_ttl_seconds — ticks keep clients
-    # live over SSE, so a couple of seconds of list staleness is invisible.
-    if (cached := await cache_get_json(MARKETS_CACHE_KEY)) is not None:
-        return cached
-    rows = (await session.execute(select_market(" ORDER BY m.created_at DESC"))).mappings().all()
+MARKETS_PAGE_DEFAULT, MARKETS_PAGE_MAX = 60, 100
+SPARKLINE_POINTS = 32  # drawn 96px wide: more points are not visible
+SEARCH_MAX_TOKENS = 8
+
+
+async def _market_cards(session: AsyncSession, rows: Any) -> list[dict]:
+    """Card views for these market rows, with recent prices oldest-first."""
     history = (
         await session.execute(
             text("""
-                SELECT m.id AS market_id, h.price_cents
-                FROM markets m CROSS JOIN LATERAL (
+                SELECT ids.id AS market_id, h.price_cents
+                FROM unnest(CAST(:ids AS int[])) AS ids(id) CROSS JOIN LATERAL (
                     SELECT price_cents, created_at, id FROM price_history
-                    WHERE market_id = m.id ORDER BY created_at DESC, id DESC LIMIT 64
-                ) h ORDER BY m.id, h.created_at, h.id
-            """)
+                    WHERE market_id = ids.id ORDER BY created_at DESC, id DESC LIMIT :n
+                ) h ORDER BY ids.id, h.created_at, h.id
+            """),
+            {"ids": [m["id"] for m in rows], "n": SPARKLINE_POINTS},
         )
     ).mappings().all()
     by_market: dict[int, list[int]] = {}
     for h in history:
         by_market.setdefault(h["market_id"], []).append(h["price_cents"])
+    return [market_card(m, by_market.get(m["id"], [])) for m in rows]
+
+
+@router.get("/markets")
+async def list_markets(
+    limit: int = Query(MARKETS_PAGE_DEFAULT, ge=1, le=MARKETS_PAGE_MAX),
+    cursor: str | None = Query(None, max_length=80),
+    category: str | None = Query(None, max_length=40),
+    q: str | None = Query(None, max_length=100),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Newest-first page of markets. `nextCursor` (the last slug) continues
+    the walk by (created_at, id), so a market opened meanwhile can't shift
+    it. `q` matches when every word appears in the question, ticker or
+    category."""
+    tokens = (q or "").lower().split()[:SEARCH_MAX_TOKENS]
+    # the hot read (every page's first request): the unfiltered first page.
+    # Served from Redis for cache_ttl_seconds — ticks keep clients live over
+    # SSE, so a couple of seconds of list staleness is invisible.
+    hot = limit == MARKETS_PAGE_DEFAULT and not (cursor or category or tokens)
+    if hot and (cached := await cache_get_json(MARKETS_CACHE_KEY)) is not None:
+        return cached
+
+    where: list[str] = []
+    params: dict[str, Any] = {"lim": limit + 1}
+    if cursor:
+        where.append("(m.created_at, m.id) < "
+                     "(SELECT c.created_at, c.id FROM markets c WHERE c.slug = :cursor)")
+        params["cursor"] = cursor
+    if category:
+        where.append("m.category = :category")
+        params["category"] = category
+    for i, token in enumerate(tokens):
+        # strpos, not LIKE: % and _ in a search are just characters
+        where.append(
+            f"strpos(lower(m.question || ' ' || m.ticker || ' ' || m.category), :q{i}) > 0")
+        params[f"q{i}"] = token
+    clause = f" WHERE {' AND '.join(where)}" if where else ""
+    rows = (await session.execute(
+        select_market(clause + " ORDER BY m.created_at DESC, m.id DESC LIMIT :lim"), params
+    )).mappings().all()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
     payload = {
-        "markets": [market_view(m, history=by_market.get(m["id"], [])) for m in rows]
+        "markets": await _market_cards(session, rows),
+        "nextCursor": rows[-1]["slug"] if has_more else None,
     }
-    await cache_set_json(MARKETS_CACHE_KEY, payload, settings.cache_ttl_seconds)
+    if hot:
+        await cache_set_json(MARKETS_CACHE_KEY, payload, settings.cache_ttl_seconds)
+    return payload
+
+
+# exchange-wide totals need every market's volume, so this one is memoized
+# in-process (it must be cheap without Redis too); a create clears it
+CATEGORIES_TTL_S = 10.0
+CATEGORY_TOP = 3
+_categories_memo: tuple[float, dict] | None = None
+_categories_lock = asyncio.Lock()
+
+
+def reset_categories_memo() -> None:
+    global _categories_memo
+    _categories_memo = None
+
+
+@router.get("/categories")
+async def list_categories(session: AsyncSession = Depends(get_session)) -> dict:
+    """Per-category totals over every market, each with its biggest markets
+    by volume. The paged list can't answer either from one page."""
+    if (fresh := _fresh_categories()) is not None:
+        return fresh
+    async with _categories_lock:  # an expiry costs one recompute, not one per viewer
+        return _fresh_categories() or await _load_categories(session)
+
+
+def _fresh_categories() -> dict | None:
+    if _categories_memo is not None and perf_counter() < _categories_memo[0]:
+        return _categories_memo[1]
+    return None
+
+
+async def _load_categories(session: AsyncSession) -> dict:
+    global _categories_memo
+    totals = (
+        await session.execute(
+            text("""
+                WITH activity AS (
+                    SELECT market_id, SUM(amount_cents) AS cents, COUNT(DISTINCT user_id) AS traders
+                    FROM trades GROUP BY market_id
+                ), ranked AS (
+                    SELECT m.id, m.category,
+                           m.seed_volume_cents + COALESCE(a.cents, 0) AS cents,
+                           m.seed_traders + COALESCE(a.traders, 0) AS traders,
+                           row_number() OVER (
+                               PARTITION BY m.category
+                               ORDER BY m.seed_volume_cents + COALESCE(a.cents, 0) DESC, m.id DESC
+                           ) AS rank
+                    FROM markets m LEFT JOIN activity a ON a.market_id = m.id
+                )
+                SELECT category, COUNT(*) AS count, SUM(cents) AS cents, SUM(traders) AS traders,
+                       array_agg(id ORDER BY rank) FILTER (WHERE rank <= :top) AS top_ids
+                FROM ranked GROUP BY category ORDER BY SUM(cents) DESC, category
+            """),
+            {"top": CATEGORY_TOP},
+        )
+    ).mappings().all()
+    ids = [i for c in totals for i in c["top_ids"]]
+    rows = (await session.execute(
+        select_market(" WHERE m.id = ANY(CAST(:ids AS int[]))"), {"ids": ids}
+    )).mappings().all()
+    cards = dict(zip((m["id"] for m in rows), await _market_cards(session, rows), strict=True))
+    payload = {
+        "categories": [
+            {
+                "name": c["category"], "count": int(c["count"]), "volumeCents": int(c["cents"]),
+                "traders": int(c["traders"]),
+                "top": [cards[i] for i in c["top_ids"] if i in cards],
+            }
+            for c in totals
+        ]
+    }
+    _categories_memo = (perf_counter() + CATEGORIES_TTL_S, payload)
     return payload
 
 
@@ -242,6 +361,7 @@ async def create_market(
     # 2s-TTL entry would hide it (post-commit purge; concurrent refills
     # between commit and purge are killed by the delete too)
     await invalidate_markets_cache()
+    reset_categories_memo()
     return {
         "market": market_view(
             {**m, "creator_name": user["display_name"], "trade_volume_cents": 0,
@@ -380,18 +500,32 @@ async def market_candles(
         params["since"] = datetime.now(UTC) - window
         since_sql = "AND h.created_at >= :since"
 
+    # open/close come from one index probe per bucket edge instead of sorting
+    # every price in the range into arrays. Ordered by (created_at, id) like
+    # the history pages: seeded points are backdated, so id is not time order.
     price_rows = (
         await session.execute(
             text(f"""
-                SELECT extract(epoch FROM date_bin(CAST(:bucket AS interval), h.created_at,
-                        timestamptz '2000-01-01'))::bigint AS t,
-                       (array_agg(h.price_cents ORDER BY h.id))[1] AS o,
-                       max(h.price_cents) AS hi,
-                       min(h.price_cents) AS lo,
-                       (array_agg(h.price_cents ORDER BY h.id DESC))[1] AS c
-                FROM price_history h
-                WHERE h.market_id = :m {since_sql}
-                GROUP BY 1 ORDER BY 1
+                SELECT extract(epoch FROM b.start)::bigint AS t,
+                       first.price_cents AS o, b.hi, b.lo, last.price_cents AS c
+                FROM (
+                    SELECT date_bin(CAST(:bucket AS interval), h.created_at,
+                                    timestamptz '2000-01-01 00:00+00') AS start,
+                           min(h.created_at) AS first_at, max(h.created_at) AS last_at,
+                           max(h.price_cents) AS hi, min(h.price_cents) AS lo
+                    FROM price_history h
+                    WHERE h.market_id = :m {since_sql}
+                    GROUP BY 1
+                ) b
+                CROSS JOIN LATERAL (
+                    SELECT price_cents FROM price_history
+                    WHERE market_id = :m AND created_at = b.first_at ORDER BY id LIMIT 1
+                ) first
+                CROSS JOIN LATERAL (
+                    SELECT price_cents FROM price_history
+                    WHERE market_id = :m AND created_at = b.last_at ORDER BY id DESC LIMIT 1
+                ) last
+                ORDER BY 1
             """),
             params,
         )
@@ -402,7 +536,7 @@ async def market_candles(
         await session.execute(
             text(f"""
                 SELECT extract(epoch FROM date_bin(CAST(:bucket AS interval), t.created_at,
-                        timestamptz '2000-01-01'))::bigint AS t,
+                        timestamptz '2000-01-01 00:00+00'))::bigint AS t,
                        sum(t.amount_cents) AS v
                 FROM trades t
                 WHERE t.market_id = :m {since_sql.replace('h.', 't.')}

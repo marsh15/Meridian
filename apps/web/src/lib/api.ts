@@ -1,15 +1,17 @@
 import {
   BriefPageSchema,
   CandlesSchema,
+  CategoriesSchema,
   CreateMarketResponseSchema,
   ExplanationPageSchema,
   HistoryPageSchema,
   IntelStatusSchema,
   LeaderboardEntrySchema,
-  MarketCardSchema,
+  MarketsPageSchema,
   MarketDetailSchema,
   OrderResponseSchema,
   PortfolioSchema,
+  ProfilePositionsPageSchema,
   ResolveResponseSchema,
   TradesPageSchema,
   UserProfilePageSchema,
@@ -63,10 +65,15 @@ export const api = {
   resetAccount: () =>
     req("/api/account/reset", (raw) => me(raw), { method: "POST" }),
 
-  markets: () =>
-    req("/api/markets", (raw) => ({
-      markets: MarketCardSchema.array().parse((raw as { markets: unknown[] }).markets),
-    })),
+  /* the newest page of markets — what the tape, palette and grid start from */
+  markets: () => req("/api/markets", (raw) => MarketsPageSchema.parse(raw)),
+  searchMarkets: (f: { category?: string; q?: string; cursor?: string }) => {
+    const params = new URLSearchParams(
+      Object.entries(f).filter((e): e is [string, string] => !!e[1]),
+    );
+    return req(`/api/markets?${params}`, (raw) => MarketsPageSchema.parse(raw));
+  },
+  categories: () => req("/api/categories", (raw) => CategoriesSchema.parse(raw)),
   market: (slug: string) =>
     req(`/api/markets/${slug}`, (raw) => ({
       market: MarketDetailSchema.parse((raw as { market: unknown }).market),
@@ -116,6 +123,10 @@ export const api = {
   portfolio: () => req("/api/portfolio", (raw) => PortfolioSchema.parse(raw)),
   userProfileById: (id: string) =>
     req(`/api/users/id/${encodeURIComponent(id)}`, (raw) => UserProfilePageSchema.parse(raw)),
+  userPositions: (id: number, cursor: string) =>
+    req(`/api/users/id/${id}/positions?cursor=${encodeURIComponent(cursor)}`, (raw) =>
+      ProfilePositionsPageSchema.parse(raw),
+    ),
   userProfile: (name: string) =>
     req(`/api/users/${encodeURIComponent(name)}`, (raw) => UserProfilePageSchema.parse(raw)),
   createMarket: (body: object): Promise<CreateMarketResponse> =>

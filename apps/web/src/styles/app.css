@@ -750,6 +750,12 @@ button {
 .empty-state b {
   color: var(--ink);
 }
+.load-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 24px;
+}
+
 .empty-actions {
   margin-top: 16px;
 }

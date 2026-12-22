@@ -47,22 +47,34 @@ async def leaderboard(
     limit: int = 20, session: AsyncSession = Depends(get_session)
 ) -> dict:
     limit = max(1, min(limit, 100))
+    # Rank first, then total volume for the winners only. Cash is
+    # users.balance_cents, the projection every ledger post updates in the
+    # same transaction (app/ledger.py; reconcile() proves the equality), so
+    # ranking reads mints and burns, not every trade's ledger entries.
     rows = (
         await session.execute(
-            text(f"""
-                SELECT * FROM (
-                    SELECT u.id, u.display_name,
-                           {USER_CASH_SUM} AS cash_cents,
-                           {NET_MINTED_SUM} AS minted_cents,
-                           COALESCE(SUM(e.amount_cents) FILTER (WHERE e.ref_type = 'trade'), 0)
-                             AS volume_cents
+            text("""
+                WITH minted AS (
+                    SELECT account_id,
+                           SUM(CASE WHEN direction = 'debit' AND ref_type = 'mint' THEN amount_cents
+                                    WHEN direction = 'credit' AND ref_type = 'burn'
+                                    THEN -amount_cents ELSE 0 END) AS cents
+                    FROM ledger_entries WHERE ref_type IN ('mint', 'burn') GROUP BY account_id
+                ), top AS (
+                    SELECT u.id, u.display_name, a.id AS account_id,
+                           u.balance_cents AS cash_cents, COALESCE(mi.cents, 0) AS minted_cents
                     FROM users u
                     LEFT JOIN ledger_accounts a ON a.kind = 'user_cash' AND a.user_id = u.id
-                    LEFT JOIN ledger_entries e ON e.account_id = a.id
-                    GROUP BY u.id, u.display_name
-                ) s
-                ORDER BY s.cash_cents - s.minted_cents DESC, s.cash_cents DESC
-                LIMIT :lim
+                    LEFT JOIN minted mi ON mi.account_id = a.id
+                    ORDER BY u.balance_cents - COALESCE(mi.cents, 0) DESC,
+                             u.balance_cents DESC, u.id
+                    LIMIT :lim
+                )
+                SELECT top.*,
+                       (SELECT COALESCE(SUM(e.amount_cents), 0) FROM ledger_entries e
+                        WHERE e.account_id = top.account_id AND e.ref_type = 'trade')
+                         AS volume_cents
+                FROM top ORDER BY cash_cents - minted_cents DESC, cash_cents DESC, id
             """),
             {"lim": limit},
         )

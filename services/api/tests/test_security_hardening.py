@@ -1,6 +1,8 @@
 """Phase 4 hardening: response headers, docs exposure, sanitized errors,
 CORS, the reconcile limit, and bounded external retrieval."""
 
+from types import SimpleNamespace
+
 import httpx
 import pytest
 from pydantic import ValidationError
@@ -91,6 +93,9 @@ def test_cors_origins_accepts_exact_list():
 
 async def test_reconcile_is_rate_limited_per_user(client, alice, monkeypatch):
     monkeypatch.setattr(settings, "reconcile_requests_per_minute", 2)
+    # windows follow the wall clock: hold it still, or a run that crosses a
+    # minute boundary starts a fresh window and the third request is allowed
+    monkeypatch.setattr("app.ratelimit.time", SimpleNamespace(time=lambda: 1_000_000.0))
     assert (await client.get("/api/ledger/reconcile")).status_code == 200
     assert (await client.get("/api/ledger/reconcile")).status_code == 200
     r = await client.get("/api/ledger/reconcile")

@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 import redis.asyncio
@@ -113,8 +114,10 @@ async def test_sparklines_and_aggregate_budget(client, monkeypatch):
         """)
         )
     card = (await client.get("/api/markets")).json()["markets"][0]
-    assert card["history"] == list(range(17, 81))
+    assert card["history"] == list(range(49, 81))  # the newest 32
     monkeypatch.setattr(settings, "aggregate_reads_per_minute", 1)
+    # hold the clock: crossing a minute boundary would start a fresh budget
+    monkeypatch.setattr("app.ratelimit.time", SimpleNamespace(time=lambda: 1_000_000.0))
     assert (await client.get("/api/leaderboard")).status_code == 200
     url = f"/api/markets/{market['slug']}/candles"
     assert (await client.get(url + "?range=all")).status_code == 429

@@ -470,4 +470,5 @@ async def test_late_trade_cannot_overwrite_settlement_candle(client, alice):
         )).all()
     assert rows, "resolve should have written the settlement candle"
     assert rows[-1].close_cents == 100
-    assert rows[-1].trades == 0  # the late trade was skipped, not merged
+    # the late trade is real volume; only its price must not win
+    assert sum(r.trades for r in rows) == len(trade_evs)

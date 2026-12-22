@@ -128,6 +128,8 @@ class Settings(BaseSettings):
     # batches (by the relay, or the API's own cleanup task when no relay runs)
     outbox_retention_days: float = 7.0
     outbox_cleanup_batch: int = 1000
+    # the hourly outbox health line becomes a WARNING at this many rows
+    outbox_warn_rows: int = 100_000
     # rows never published (no relay deployed) older than this are dropped by
     # the API cleanup task only; 0 disables. Keep it well above any relay outage.
     outbox_unpublished_retention_days: float = 0.0

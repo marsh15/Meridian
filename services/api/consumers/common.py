@@ -13,6 +13,7 @@ from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
 from opentelemetry import metrics as otel_metrics
 from opentelemetry.metrics import Observation
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -79,6 +80,26 @@ async def mark_processed(session: AsyncSession, group: str, outbox_id: int) -> b
     return res.rowcount == 1
 
 
+# SQLSTATE classes that describe the database's condition, not the event:
+# connection failure, resource exhaustion, shutdown/startup, and
+# serialization/deadlock aborts
+_TRANSIENT_SQLSTATES = ("08", "53", "57P", "40")
+
+
+def is_transient(err: BaseException) -> bool:
+    """Would the same event succeed once the database is reachable again?
+    Those failures must never dead-letter: a Postgres restart would
+    otherwise drain the whole topic into the DLQ and leave the read models
+    silently missing every event in between."""
+    if isinstance(err, (OSError, TimeoutError)):  # refused, reset, timed out
+        return True
+    if not isinstance(err, DBAPIError):
+        return False
+    if err.connection_invalidated or isinstance(err, (InterfaceError, OperationalError)):
+        return True
+    return str(getattr(err.orig, "sqlstate", None) or "").startswith(_TRANSIENT_SQLSTATES)
+
+
 async def _dead_letter(
     dlq: AIOKafkaProducer, group: str, msg: Any, raw: bytes, err: BaseException
 ) -> None:
@@ -100,10 +121,11 @@ async def _dead_letter(
 async def pump(group: str, topics: list[str], handler: Handler) -> None:
     """Consume forever: apply → commit offset; on handler failure after one
     retry, dead-letter and commit (a poison message must not wedge the
-    partition). If the DLQ publish itself fails, the offset is NOT
-    committed and the pump re-raises — the supervisor restarts it and the
-    message is redelivered. An event may be applied or dead-lettered, never
-    silently dropped."""
+    partition). A database outage is not poison: it re-raises uncommitted,
+    so the supervisor's restart redelivers the event. If the DLQ publish
+    itself fails, the offset is NOT committed and the pump re-raises — the
+    supervisor restarts it and the message is redelivered. An event may be
+    applied or dead-lettered, never silently dropped."""
     consumer = AIOKafkaConsumer(
         *topics,
         group_id=group,
@@ -137,6 +159,8 @@ async def pump(group: str, topics: list[str], handler: Handler) -> None:
                             raise
                         await asyncio.sleep(0.5)
             except Exception as err:
+                if is_transient(err):
+                    raise
                 log.exception("[%s] dead-lettering offset %s in %s", group, msg.offset, msg.topic)
                 try:
                     await _dead_letter(dlq, group, msg, msg.value, err)
@@ -156,9 +180,11 @@ async def pump(group: str, topics: list[str], handler: Handler) -> None:
         await dlq.stop()
 
 
-async def pump_once(group: str, topics: list[str], handler: Handler, timeout_ms: int = 500) -> int:
-    """Process whatever is already available, then return — used by tests
-    and one-shot replays. Offsets commit per message exactly like pump."""
+async def pump_once(group: str, topics: list[str], handler: Handler, timeout_s: float = 30) -> int:
+    """Process everything the topics hold right now, then return — used by
+    tests and one-shot replays. "Everything" is measured against the end
+    offsets: an empty poll only means the group is still joining or the
+    broker is slow. Offsets commit per message, as in pump."""
     consumer = AIOKafkaConsumer(
         *topics,
         group_id=group,
@@ -169,17 +195,20 @@ async def pump_once(group: str, topics: list[str], handler: Handler, timeout_ms:
     await consumer.start()
     processed = 0
     try:
-        while True:
-            batches = await consumer.getmany(timeout_ms=timeout_ms, max_records=50)
-            if not batches:
-                break
-            for messages in batches.values():
-                for msg in messages:
-                    event = json.loads(msg.value)
-                    async with SessionFactory() as session, session.begin():
-                        await handler(session, event)
-                    processed += 1
-                    await consumer.commit()
+        async with asyncio.timeout(timeout_s):
+            while not consumer.assignment():
+                await asyncio.sleep(0.05)
+        ends = await consumer.end_offsets(consumer.assignment())
+        for tp, end in ends.items():
+            while await consumer.position(tp) < end:
+                async with asyncio.timeout(timeout_s):
+                    msg = await consumer.getone(tp)
+                async with SessionFactory() as session, session.begin():
+                    await handler(session, json.loads(msg.value))
+                processed += 1
+                # this message only: a bare commit() would also cover
+                # whatever else has been fetched
+                await consumer.commit({tp: msg.offset + 1})
     finally:
         await consumer.stop()
     return processed

@@ -12,8 +12,9 @@
      "reconnecting" indicator. */
 
 import { useEffect, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { TickSchema, type MarketCardData, type MarketDetail, type Tick } from "@meridian/contracts";
+import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { TickSchema, type MarketDetail, type MarketsPage, type Tick } from "@meridian/contracts";
+import { patchCard } from "@/lib/markets";
 import { subscribeStream } from "@/lib/sse";
 import { throttleTrailing } from "@/lib/throttle";
 
@@ -43,6 +44,8 @@ export function useMarketStream(slug: string | null) {
         );
         refetch();
       }),
+      // the reconnect snapshot patches the price; the chart has its own key
+      { onResync: () => qc.invalidateQueries({ queryKey: ["candles", slug] }) },
     );
     return () => {
       refetch.cancel();
@@ -55,24 +58,34 @@ export function useMarketsStream(enabled = true) {
   const qc = useQueryClient();
   useEffect(() => {
     if (!enabled) return;
-    return subscribeStream("/api/stream", (e) =>
-      onTick(e, (t) => {
-        qc.setQueryData<{ markets: MarketCardData[] }>(["markets"], (old) =>
-          old
-            ? {
-                markets: old.markets.map((m) =>
-                  m.slug === t.slug ? { ...m, price: t.price, status: t.status } : m,
-                ),
-              }
-            : old,
-        );
-      }),
+    return subscribeStream(
+      "/api/stream",
+      (e) =>
+        onTick(e, (t) => {
+          const patch = (page: MarketsPage): MarketsPage => ({
+            ...page,
+            markets: page.markets.map((m) => patchCard(m, t)),
+          });
+          qc.setQueryData<MarketsPage>(["markets"], (old) => old && patch(old));
+          qc.setQueriesData<InfiniteData<MarketsPage>>(
+            { queryKey: ["markets", "search"] },
+            (old) => old && { ...old, pages: old.pages.map(patch) },
+          );
+        }),
+      {
+        // this stream has no snapshot: whatever ticked while it was down is
+        // only in the database
+        onResync: () => {
+          qc.invalidateQueries({ queryKey: ["markets"] });
+          qc.invalidateQueries({ queryKey: ["categories"] });
+        },
+      },
     );
   }, [enabled, qc]);
 }
 
 export function useStreamLive(): boolean {
   const [live, setLive] = useState(true);
-  useEffect(() => subscribeStream("/api/stream", () => {}, setLive), []);
+  useEffect(() => subscribeStream("/api/stream", () => {}, { onStatus: setLive }), []);
   return live;
 }

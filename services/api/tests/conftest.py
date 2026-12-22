@@ -55,8 +55,10 @@ async def client():
     from app import ratelimit
     from app.db import engine
     from app.main import app
+    from app.routers.markets import reset_categories_memo
 
     ratelimit._local.clear()  # in-process limiter state is per-process, not per-test
+    reset_categories_memo()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
 

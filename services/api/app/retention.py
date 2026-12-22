@@ -22,6 +22,7 @@ from sqlalchemy import text
 from app.config import settings
 from app.db import SessionFactory
 from app.outbox_cleanup import cleanup_once as purge_outbox
+from app.outbox_cleanup import log_outbox_health
 
 log = logging.getLogger("meridian.retention")
 
@@ -108,4 +109,8 @@ async def retention_loop() -> None:
         removed = await run_once()
         if any(removed.values()):
             log.info("retention removed %s", {k: v for k, v in removed.items() if v})
+        try:
+            await log_outbox_health()
+        except Exception:
+            log.warning("outbox health check failed", exc_info=True)
         await asyncio.sleep(interval)

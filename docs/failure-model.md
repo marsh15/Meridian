@@ -51,10 +51,14 @@ one work-steal instead of block, and because the locks live until the
 marks commit, two live relays can never publish the same row. But
 **per-market order (below) only holds with one relay publishing**: a
 second relay claiming the next batch can commit a market's later events
-while the first relay is still publishing its earlier ones. The relay
-therefore holds a Postgres advisory lock as a leadership lease; a second
-instance exits at boot instead of splitting the ordering. The only
-source of duplicate publishes is a crash, never concurrency.
+while the first relay is still publishing its earlier ones. Each cycle
+therefore takes a Postgres advisory lock in the same transaction as the
+claim; a second instance that can't get it stands by and tries again every
+second. Leadership can't be lost separately from the row locks: if the
+leader's connection dies, Postgres releases both, and the standby resumes
+from the first unmarked row. The old leader may still have sends in flight,
+so the overlap can duplicate events, but never reorder them. Duplicates come
+only from a crash or a lost connection.
 
 ### The crash windows
 
@@ -78,10 +82,12 @@ the complexity budget there.
 Every message is keyed by `market_id`, so the partitioner sends all
 events of one market to one partition, and a partition is an append-only
 log: order in, order out. Order holds per *topic*: trade and lifecycle
-events ride separate topics, so the candles consumer guards against a
-pre-resolution trade landing after `MarketResolved` by checking the
-market's status and skipping the candle upsert, which keeps the
-settlement candle final. Within a market, outbox-id order is execution
+events ride separate topics, so a pre-resolution trade can land after
+`MarketResolved`. The candle and volume consumers still count it (it is a
+real trade), but the settlement price stays final. They decide from what
+their own group has applied, not from the market's current status: during a
+backlog or a rebuild the market is already resolved while its trades are
+still to come. Within a market, outbox-id order is execution
 order, because trades serialize on the market row lock (ADR 0001) and
 each trade takes its outbox id inside that serialized transaction.
 Markets interleave freely; no consumer reads across markets expecting a
@@ -133,7 +139,11 @@ after accepting that rebuilds then start from the outbox, not the log.
 ## When handlers fail: the DLQ policy
 
 A handler that raises (bad payload, schema drift, a bug) retries once
-inside the consumer. If it raises again, the consumer publishes the raw
+inside the consumer. Database outages are not handler failures: connection
+errors, shutdowns, deadlocks and exhausted resources re-raise without
+committing the offset, and the supervisor restarts the pump with backoff
+until Postgres answers. Anything else that raises twice is poison: the
+consumer publishes the raw
 message to `exchange.dlq` with headers (`original-topic`,
 `consumer-group`, `error`), commits the offset, and moves on. A poison
 message must never wedge a partition behind it forever. If the DLQ
@@ -170,7 +180,8 @@ through the outbox, not parked in a queue.
 | API dies mid-trade | Transaction rolls back; no outbox row, no notify | Nobody needed (nothing happened) |
 | Relay dies before publish | Rows stay unpublished | Relay restart claims them |
 | Relay dies after publish, before marks | Kafka holds a duplicate | Consumer `processed_events` dedupe |
-| Two relays running | Nothing; `SKIP LOCKED` work-stealing | Nobody needed |
+| Two relays running | One publishes, the other stands by | Nobody needed; the standby takes over |
+| Postgres down while consuming | Pumps back off, offsets stay uncommitted, nothing is dead-lettered | Postgres restart; events redeliver |
 | Consumer dies after apply, before offset commit | Event redelivered | Consumer `processed_events` dedupe |
 | Handler raises twice | Message dead-lettered, offset advances | Operator: fix, replay from outbox |
 | New event type, relay not taught | Row stuck unpublished, error logged each cycle | Operator: extend `topic_for` |
@@ -179,8 +190,10 @@ through the outbox, not parked in a queue.
 | Temporal down | Resolve endpoint returns 503; close timers pause | Temporal restart; timers resume where they left off |
 | Worker slow or down after the resolve signal | Resolve endpoint returns 202 `settling`; the UI polls | Worker (re)starts and settles from the durable signal |
 | Unbalanced ledger post attempted | `post_entries` raises, transaction aborts | Nobody needed; the DB trigger also guards commit |
-| Redis down / unset (ADR 0009) | Rate limits use per-process counters, markets list goes to Postgres, SSE falls back to per-client LISTEN | Nobody needed; every use degrades safely |
-| Redis dies mid-SSE-stream | That stream ends | Browser EventSource reconnects (fallback or re-subscribe) |
+| Redis down / unset (ADR 0009) | Rate limits use per-process counters, markets list goes to Postgres, SSE falls back to the process's shared LISTEN. A failed command skips Redis for 5 s | Nobody needed; every use degrades safely |
+| Redis dies mid-SSE-stream | That stream ends | Browser EventSource reconnects onto the Postgres fallback |
+| API dies behind the Next proxy | The proxy keeps browsers' streams open, but silent | The page reconnects after 40 s without a `ping`, then refetches |
+| Ticks missed (Redis refused them, a LISTEN connection dropped, or a client fell 1,000 ticks behind) | Affected streams are ended | Clients reconnect and refetch what they show |
 | Redis blip at API boot | Redis-backed features off | 5s retry cooldown re-enables without a restart |
 | Cache purge lost (Redis down at write time) | List may be ≤2s stale | TTL; bounded by construction |
 | LLM unset / down (ADR 0010) | Briefs/explanations 503 cleanly; chart event timeline unaffected | Operator: set LLM_BASE_URL (or start Ollama) |
@@ -203,9 +216,10 @@ optimization. The cache is never authoritative: content-changing writes
 purge it post-commit, live prices reach clients over SSE regardless, and
 the TTL bounds any staleness to two seconds. Ticks originate as
 `pg_notify` inside the trade transaction and are only *republished* to
-Redis, so fan-out can duplicate or drop at worst, never fabricate, and
-the per-client LISTEN path remains the always-correct fallback for a
-single instance. The observability pipeline follows the same philosophy:
+Redis, in commit order. When ticks may have been lost, streams are ended
+rather than left silently stale, and each tick carries the market's sequence
+number so the browser drops any older than the last it saw. The in-process
+LISTEN path remains the always-correct fallback. The observability pipeline follows the same philosophy:
 `OTLP_ENDPOINT` unset disables it entirely, and exporter failures drop
 batches (2s timeouts) rather than block the app. Telemetry must never
 become a dependency either.

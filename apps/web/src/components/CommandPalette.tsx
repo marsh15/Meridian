@@ -2,10 +2,9 @@
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
-import { api } from "@/lib/api";
 import { useAuth } from "@/auth/AuthContext";
 import { useHotkeys } from "@/hooks/useHotkeys";
+import { useMarketSearch } from "@/hooks/useMarketSearch";
 import { useModalLifecycle } from "@/hooks/useModalLifecycle";
 import type { MarketCardData } from "@meridian/contracts";
 
@@ -78,8 +77,7 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
   const listRef = useRef<HTMLDivElement>(null);
 
   /* same cache key as the home grid — opening the palette refreshes prices */
-  const { data, isLoading } = useQuery({ queryKey: ["markets"], queryFn: api.markets });
-  const markets = data?.markets;
+  const { markets, isLoading } = useMarketSearch(query);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -112,11 +110,6 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
 
     if (markets) {
       const hits = markets
-        .filter((m) => {
-          if (!tokens.length) return true;
-          const hay = `${m.question} ${m.ticker} ${m.category}`.toLowerCase();
-          return tokens.every((t) => hay.includes(t));
-        })
         .map((m) => ({ m, score: rank(m, q) }))
         .sort((a, b) => a.score - b.score || b.m.volumeCents - a.m.volumeCents)
         .slice(0, MAX_MARKET_RESULTS);

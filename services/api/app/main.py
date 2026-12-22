@@ -38,6 +38,12 @@ async def lifespan(_app: FastAPI):
         await close_redis()
 
 
+# uvicorn configures only its own loggers; without this, every INFO line of
+# ours (retention, lifecycle sweep, outbox health) is dropped, and the
+# service log is the only monitoring a deploy without a collector has
+logging.basicConfig(format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
+logging.getLogger("meridian").setLevel(logging.INFO)
+
 log = logging.getLogger("meridian.api")
 
 # Schema and docs UIs only when explicitly enabled (EXPOSE_API_DOCS=true).

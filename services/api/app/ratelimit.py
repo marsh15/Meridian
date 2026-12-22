@@ -78,7 +78,8 @@ async def _enforce(scope: str, key: str, limit: int, window: int) -> None:
             # a crash between INCR and EXPIRE can never leave a timeless key
             created = await r.set(redis_key, 1, ex=window + 1, nx=True)
             count = 1 if created else await r.incr(redis_key)
-        except Exception:
+        except Exception as err:
+            redis_mod.mark_down(err)
             count = None
     if count is None:
         # Redis disabled or failing: count in-process instead of failing open

@@ -8,6 +8,7 @@ covered implicitly by every other test file, which runs with REDIS_URL=''.
 from sqlalchemy import text
 
 from app.config import settings
+from app.redis import MARKETS_CACHE_KEY
 from tests.helpers import creator_post
 
 # ------------------------------- rate limits --------------------------------
@@ -81,8 +82,8 @@ async def test_markets_list_roundtrips_through_cache(client, alice, fake_redis):
 
     first = await client.get("/api/markets")
     assert first.status_code == 200
-    assert first.json() == {"markets": []}
-    cached_raw = await fake_redis.get("cache:markets:v1")
+    assert first.json() == {"markets": [], "nextCursor": None}
+    cached_raw = await fake_redis.get(MARKETS_CACHE_KEY)
     assert cached_raw is not None
 
     # a read within the TTL is served from Redis verbatim
@@ -90,7 +91,7 @@ async def test_markets_list_roundtrips_through_cache(client, alice, fake_redis):
     assert jsonlib.loads(cached_raw) == second.json()
 
     # with the key gone the list rebuilds from Postgres
-    await fake_redis.delete("cache:markets:v1")
+    await fake_redis.delete(MARKETS_CACHE_KEY)
     created = await creator_post("/api/markets", json={
         "question": "Does a cache miss rebuild the market list?",
         "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
@@ -105,7 +106,7 @@ async def test_create_market_purges_the_list_cache(client, alice, fake_redis):
     # next read sees the new market without waiting out the TTL (this is
     # the e2e "new market appears in the grid" invariant)
     await client.get("/api/markets")
-    assert await fake_redis.get("cache:markets:v1") is not None
+    assert await fake_redis.get(MARKETS_CACHE_KEY) is not None
 
     created = await creator_post("/api/markets", json={
         "question": "Does creating a market purge the cached list?",

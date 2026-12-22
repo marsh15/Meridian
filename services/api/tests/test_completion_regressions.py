@@ -49,6 +49,7 @@ async def test_shared_listener_receives_trade_after_snapshot(client, alice):
     stream = _tick_stream(slug)
     try:
         assert '"price":50' in await asyncio.wait_for(anext(stream), timeout=10)
+        assert "event: ping" in await asyncio.wait_for(anext(stream), timeout=10)
         order = await client.post(f"/api/markets/{slug}/orders", json={
             "side": "yes", "action": "buy", "dollarsCents": 5000,
         })

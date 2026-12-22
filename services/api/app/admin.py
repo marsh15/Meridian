@@ -7,6 +7,7 @@ as the API, so state, ledger postings and events are identical:
     python -m app.admin list-due
     python -m app.admin resolve <slug> yes|no
     python -m app.admin cancel <slug>
+    python -m app.admin outbox
 
 The database comes from DATABASE_URL (and its TLS settings), never from
 the command line. See docs/market-lifecycle.md.
@@ -22,6 +23,7 @@ from sqlalchemy import text
 from app.config import settings
 from app.db import SessionFactory, engine
 from app.market_lifecycle import LifecycleError, cancel_market, settle_market
+from app.outbox_cleanup import outbox_health
 
 
 async def _market_id(slug: str) -> int:
@@ -64,6 +66,7 @@ async def _main(argv: list[str]) -> int:
     res.add_argument("outcome", choices=["yes", "no"])
     can = sub.add_parser("cancel", help="void a market and refund cost basis")
     can.add_argument("slug")
+    sub.add_parser("outbox", help="size of the event outbox and the database")
     args = parser.parse_args(argv)
 
     try:
@@ -72,6 +75,9 @@ async def _main(argv: list[str]) -> int:
         elif args.cmd == "resolve":
             out = await settle_market(await _market_id(args.slug), args.outcome)
             print(f"resolved {args.slug} {args.outcome}: status={out['market']['status']}")
+        elif args.cmd == "outbox":
+            for name, value in (await outbox_health()).items():
+                print(f"{name}\t{value}")
         else:
             out = await cancel_market(await _market_id(args.slug), "operator")
             print(f"cancelled {args.slug}: status={out['market']['status']}")

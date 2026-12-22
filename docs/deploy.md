@@ -99,13 +99,15 @@ client address. Verify `TRUSTED_PROXY_HOPS` against the deployed chain, counting
 from the right. The API accepts that chain only from its loopback proxy.
 
 The Render profile does not run the Kafka relay, so unpublished outbox
-events accumulate by default. Monitor database usage. If this deployment
+events accumulate by default. The API logs the table's size at startup and
+hourly; look for `meridian.outbox` in the Render logs
+([performance.md](performance.md#outbox-growth-on-render)). If this deployment
 will never need those events for a future relay or replay, an operator may
 set `OUTBOX_UNPUBLISHED_RETENTION_DAYS` to a positive number in Render to
 delete unpublished events older than that many days. This deletion is
 permanent; leave the setting at its default of `0` to retain them.
 Neither purge touches lifecycle events (`MarketCreated`, `MarketClosed`,
-`MarketResolved`): the chart markers and move explanations read them back,
+`MarketResolved`, `MarketCancelled`): the chart markers and move explanations read them back,
 and there are at most three per market.
 
 For an application rollback, redeploy the previous image and repeat the

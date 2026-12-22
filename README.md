@@ -141,6 +141,10 @@ dashboard confirm engine time is a small slice of the p95. Zero failed
 requests across runs; rate limits (30 orders/min/user) were never lifted
 for these numbers.
 
+These predate the paged market list. Query costs at 1,000 markets and
+150,000 trades, tested limits and hosting constraints are in
+[docs/performance.md](docs/performance.md).
+
 ## Layout
 
 ```

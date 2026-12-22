@@ -6,7 +6,7 @@ just assembles it per trader. House/demo traders (login-disabled accounts)
 appear on the leaderboard, so their profiles resolve too. New links use stable IDs.
 Legacy links resolve exact names first, then unambiguous slugs."""
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +20,60 @@ USER_CASH_SUM = (
     "COALESCE(SUM(CASE WHEN e.direction = 'debit' THEN e.amount_cents "
     "                 ELSE -e.amount_cents END), 0)"
 )
+
+
+POSITIONS_PAGE_DEFAULT, POSITIONS_PAGE_MAX = 25, 100
+
+
+def _position_price(p) -> int:
+    if p["status"] == "resolved":
+        return 100 if p["outcome"] == "yes" else 0
+    return round(price_yes(p["q_yes"], p["q_no"]) * 100)
+
+
+async def _positions_page(
+    session: AsyncSession, user_id: int, limit: int, cursor: str | None
+) -> tuple[list[dict], str | None]:
+    """Open positions, largest cost basis first. The cursor carries the sort
+    key itself (`cost-id`), so it stays valid after that position is sold."""
+    sql = """
+        SELECT p.id, p.side, p.shares, p.cost_cents, m.slug, m.question, m.ticker,
+               m.status, m.outcome, m.q_yes, m.q_no
+        FROM positions p JOIN markets m ON m.id = p.market_id
+        WHERE p.user_id = :u AND p.shares > 0.004
+    """
+    params: dict = {"u": user_id, "lim": limit + 1}
+    if cursor is not None:
+        cost, _, last_id = cursor.partition("-")
+        sql += (" AND (p.cost_cents, p.id) < "
+                "(CAST(:cost AS bigint), CAST(:last_id AS bigint))")
+        params |= {"cost": int(cost), "last_id": int(last_id)}
+    sql += " ORDER BY p.cost_cents DESC, p.id DESC LIMIT :lim"
+    rows = (await session.execute(text(sql), params)).mappings().all()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    page = [
+        {
+            "slug": p["slug"], "question": p["question"], "ticker": p["ticker"],
+            "side": p["side"], "shares": float(p["shares"]),
+            "costCents": int(p["cost_cents"]), "priceCents": _position_price(p),
+            "valueCents": round(float(p["shares"]) * _position_price(p)),
+            "status": p["status"],
+        }
+        for p in rows
+    ]
+    return page, f"{rows[-1]['cost_cents']}-{rows[-1]['id']}" if has_more else None
+
+
+@router.get("/users/id/{user_id}/positions")
+async def profile_positions(
+    user_id: int = Path(gt=0, le=2_147_483_647),
+    limit: int = Query(POSITIONS_PAGE_DEFAULT, ge=1, le=POSITIONS_PAGE_MAX),
+    cursor: str | None = Query(None, pattern=r"^\d{1,18}-\d{1,10}$"),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    positions, next_cursor = await _positions_page(session, user_id, limit, cursor)
+    return {"positions": positions, "nextCursor": next_cursor}
 
 
 @router.get("/users/id/{user_id}")
@@ -90,26 +144,13 @@ async def _profile(session: AsyncSession, u) -> dict:
         )
     ).mappings().all()
 
-    positions = (
-        await session.execute(
-            text("""
-                SELECT p.side, p.shares, p.cost_cents, m.slug, m.question, m.ticker,
-                       m.status, m.outcome, m.q_yes, m.q_no
-                FROM positions p JOIN markets m ON m.id = p.market_id
-                WHERE p.user_id = :u AND p.shares > 0.004
-                ORDER BY p.cost_cents DESC
-            """),
-            {"u": u["id"]},
-        )
-    ).mappings().all()
-
-    def _price(p) -> int:
-        if p["status"] == "resolved":
-            return 100 if p["outcome"] == "yes" else 0
-        return round(price_yes(p["q_yes"], p["q_no"]) * 100)
+    positions, positions_next = await _positions_page(
+        session, u["id"], POSITIONS_PAGE_DEFAULT, None
+    )
 
     return {
         "user": {
+            "id": u["id"],
             "displayName": u["display_name"],
             "joinedAt": u["created_at"].isoformat(),
             "cashCents": int(money.cash_cents) if money else 0,
@@ -127,14 +168,6 @@ async def _profile(session: AsyncSession, u) -> dict:
             }
             for t in recent_trades
         ],
-        "positions": [
-            {
-                "slug": p["slug"], "question": p["question"], "ticker": p["ticker"],
-                "side": p["side"], "shares": float(p["shares"]),
-                "costCents": int(p["cost_cents"]), "priceCents": _price(p),
-                "valueCents": round(float(p["shares"]) * _price(p)),
-                "status": p["status"],
-            }
-            for p in positions
-        ],
+        "positions": positions,
+        "positionsNextCursor": positions_next,
     }

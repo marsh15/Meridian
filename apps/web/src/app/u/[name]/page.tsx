@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { fmtDate, fmtMoney, fmtVol, timeAgo } from "@/lib/format";
 import { Pnl, SideBadge, StatusPill, TableSkeleton } from "@/components/LedgerBits";
@@ -27,6 +27,15 @@ export default function TraderPage() {
     queryFn: () => id ? api.userProfileById(id) : api.userProfile(name as string),
     enabled: !!id || !!name,
     retry: false,
+  });
+
+  /* the profile carries the first page; the rest loads on request */
+  const more = useInfiniteQuery({
+    queryKey: ["user-positions", data?.user.id, data?.positionsNextCursor],
+    queryFn: ({ pageParam }) => api.userPositions(data!.user.id, pageParam),
+    initialPageParam: data?.positionsNextCursor ?? "",
+    getNextPageParam: (page) => page.nextCursor,
+    enabled: false,
   });
 
   if (error) {
@@ -62,7 +71,12 @@ export default function TraderPage() {
     );
   }
 
-  const { user: profile, positions, recentTrades } = data;
+  const { user: profile, recentTrades } = data;
+  const positions = [
+    ...data.positions,
+    ...(more.data?.pages.flatMap((page) => page.positions) ?? []),
+  ];
+  const morePositions = more.data ? more.hasNextPage : data.positionsNextCursor !== null;
 
   return (
     <main className="wrap page">
@@ -148,6 +162,17 @@ export default function TraderPage() {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+      {morePositions && (
+        <div className="load-more">
+          <button
+            className="btn-ghost"
+            onClick={() => void more.fetchNextPage()}
+            disabled={more.isFetching}
+          >
+            {more.isFetching ? "Loading…" : more.isError ? "Try again" : "Show more positions"}
+          </button>
         </div>
       )}
 

@@ -103,7 +103,7 @@ database clock. Migration `m0012` indexes each purge's predicate.
 | `intel_artifacts` | 30 days | `INTEL_ARTIFACT_RETENTION_DAYS` (30) | only rows younger than `INTEL_CACHE_HOURS` (12 h) are ever read; the purge never cuts into that window |
 | `idempotency_keys` | 7 days | `IDEMPOTENCY_RETENTION_HOURS` (168, minimum 24) | the web client creates a fresh key per order click and keeps it only in memory, so a retry arrives within seconds; a key older than the window is treated as a new order |
 | `outbox_events` (published) | 7 days | `OUTBOX_RETENTION_DAYS` | the relay is done with them; lifecycle events are kept forever ([deploy.md](deploy.md)) |
-| `outbox_events` (never published) | kept | `OUTBOX_UNPUBLISHED_RETENTION_DAYS` (0 = off) | deletion is permanent; enable only if no relay will ever need them |
+| `outbox_events` (never published) | kept | `OUTBOX_UNPUBLISHED_RETENTION_DAYS` (0 = off) | deletion is permanent; enable only if no relay will ever need them. The API logs the table's size hourly ([performance.md](performance.md#outbox-growth-on-render)) |
 
 A failure in one policy is logged (`meridian.retention`) and the others still
 run. API clients that send their own `Idempotency-Key` must not retry an order

@@ -3,13 +3,13 @@ and SSE tick fan-out.
 
 One process-wide client, created lazily. Every caller treats Redis as an
 optimization, never a dependency: on connection failure the cache misses,
-the rate limiter allows, and the SSE stream falls back to per-client
-Postgres LISTEN. A failed connection is retried after a short cooldown —
-a blip at startup must not disable Redis for the process lifetime. Set
+the rate limiter counts in-process, and SSE streams fall back to the
+process's shared Postgres LISTEN. A failed connection or command puts Redis
+on a short cooldown (`mark_down`) — so an outage costs one timeout every few
+seconds, not one per command per request — and it is retried after that. Set
 REDIS_URL="" to disable Redis entirely.
 """
 
-import contextlib
 import logging
 from datetime import timedelta
 from time import monotonic
@@ -33,11 +33,11 @@ async def get_redis() -> Any | None:
     global _client, _retry_at, _last_warn
     if not settings.redis_url:
         return None
-    if _client is not None:
-        return _client
     now = monotonic()
     if now < _retry_at:
         return None
+    if _client is not None:
+        return _client
     import redis.asyncio as aioredis
 
     _retry_at = now + RETRY_COOLDOWN_S  # applies when this attempt fails
@@ -51,8 +51,20 @@ async def get_redis() -> Any | None:
             log.warning("Redis unavailable, using local fallback (%s)", type(err).__name__)
             _last_warn = now
         return None
-    _client = client
+    _client, _retry_at = client, 0.0
     return client
+
+
+def mark_down(err: Exception) -> None:
+    """A command on the shared client failed: skip Redis for the cooldown.
+    The client itself is kept — its pool reconnects by itself, and the tick
+    bridge holds a reference to it."""
+    global _retry_at, _last_warn
+    now = monotonic()
+    _retry_at = now + RETRY_COOLDOWN_S
+    if now - _last_warn > WARN_EVERY_S:
+        log.warning("Redis command failed, using local fallback (%s)", type(err).__name__)
+        _last_warn = now
 
 
 async def close_redis() -> None:
@@ -69,7 +81,8 @@ async def cache_get_json(key: str) -> Any | None:
         return None
     try:
         raw = await r.get(key)
-    except Exception:
+    except Exception as err:
+        mark_down(err)
         return None
     if raw is None:
         metrics.cache_misses.add(1)
@@ -95,21 +108,24 @@ async def cache_set_json(key: str, value: Any, ttl: float) -> bool:
         await r.set(key, json.dumps(value, separators=(",", ":")),
                     ex=timedelta(seconds=ttl))
         return True
-    except Exception:
+    except Exception as err:
+        mark_down(err)
         return False
 
 
 # the hot GET /api/markets payload; content-changing writes purge it so a
 # client can never observe a list that predates its own write
-MARKETS_CACHE_KEY = "cache:markets:v1"
+MARKETS_CACHE_KEY = "cache:markets:v2"
 
 
 async def invalidate_markets_cache() -> None:
     r = await get_redis()
     if r is None:
         return
-    with contextlib.suppress(Exception):
+    try:
         await r.delete(MARKETS_CACHE_KEY)
+    except Exception as err:
+        mark_down(err)
 
 
 def reset_for_tests() -> None:

@@ -4,14 +4,18 @@ Ticks originate as pg_notify inside the trade/resolve transaction and are
 delivered by Postgres on commit, so a rolled-back trade never reaches the
 stream. Delivery to clients goes through the process-wide Redis fan-out
 hub: with Redis via a pubsub, without it via an in-memory queue fed by the
-hub's single shared Postgres LISTEN connection. A comment
-heartbeat every 15 s keeps proxies from closing idle connections.
+hub's single shared Postgres LISTEN connection. A `ping` event at the start
+and after every 15 s without output keeps proxies from closing idle
+connections, and lets the browser tell a quiet stream from a dead one: the
+Next rewrite keeps the browser's side open after this process dies, and
+EventSource hides comment heartbeats from the page.
 """
 
 import asyncio
 import contextlib
 import json
 from collections.abc import AsyncIterator
+from time import monotonic
 
 import anyio
 from fastapi import APIRouter, HTTPException
@@ -37,6 +41,7 @@ HEADERS = {
 
 
 PING_S = 15.0
+PING = "event: ping\ndata: {}\n\n"
 SNAPSHOT_TIMEOUT_S = 5.0
 
 
@@ -70,6 +75,12 @@ async def _market_snapshot(slug: str) -> dict | None:
             "status": market_status(row.status, row.closes_at), "outcome": row.outcome}
 
 
+def _until_ping(last_output: float) -> float:
+    # measured from the last thing THIS client was sent: on a one-market
+    # stream, other markets' ticks wake the loop without producing output
+    return max(0.0, last_output + PING_S - monotonic())
+
+
 async def _tick_stream(slug: str | None) -> AsyncIterator[str]:
     pubsub = await tick_hub.subscribe()
     if pubsub is not None:
@@ -83,13 +94,15 @@ async def _tick_stream(slug: str | None) -> AsyncIterator[str]:
                     return  # EventSource reconnects for a fresh snapshot
                 if snapshot is not None:
                     yield _sse(snapshot)
+            yield PING
+            last = monotonic()
             # get_message handles its own timeout per call; wrapping an
             # async generator's __anext__ in wait_for instead corrupts the
             # generator on cancel and busy-loops the event loop
             while True:
                 try:
                     msg = await pubsub.get_message(
-                        ignore_subscribe_messages=True, timeout=PING_S
+                        ignore_subscribe_messages=True, timeout=_until_ping(last)
                     )
                 except Exception:
                     # broken pubsub (redis restart mid-stream): end the
@@ -97,11 +110,16 @@ async def _tick_stream(slug: str | None) -> AsyncIterator[str]:
                     # falls back or resubscribes
                     return
                 if msg is None:
-                    yield ": ping\n\n"
+                    if _until_ping(last) == 0:
+                        yield PING
+                        last = monotonic()
                     continue
                 data = json.loads(msg["data"])
+                if data.get("type") == "resync":
+                    return  # ticks were lost: reconnect for fresh state
                 if slug is None or data.get("slug") == slug:
                     yield _sse(data)
+                    last = monotonic()
         finally:
             tick_hub.active_streams -= 1
             with contextlib.suppress(Exception):
@@ -125,11 +143,14 @@ async def _tick_stream(slug: str | None) -> AsyncIterator[str]:
                 return  # EventSource reconnects for a fresh snapshot
             if snapshot is not None:
                 yield _sse(snapshot)
+        yield PING
+        last = monotonic()
         while True:
             try:
-                payload = await asyncio.wait_for(queue.get(), timeout=PING_S)
+                payload = await asyncio.wait_for(queue.get(), timeout=_until_ping(last))
             except TimeoutError:
-                yield ": ping\n\n"
+                yield PING
+                last = monotonic()
                 continue
             if payload is None:
                 # upstream LISTEN dropped (or hub stopping): end the stream so
@@ -138,6 +159,7 @@ async def _tick_stream(slug: str | None) -> AsyncIterator[str]:
             data = json.loads(payload)
             if slug is None or data.get("slug") == slug:
                 yield _sse(data)
+                last = monotonic()
     finally:
         tick_hub.active_streams -= 1
         tick_hub.unsubscribe_local(queue)

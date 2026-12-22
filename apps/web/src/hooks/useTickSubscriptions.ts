@@ -6,6 +6,7 @@
    refetched per tick. */
 
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { TickSchema } from "@meridian/contracts";
 import { subscribeStream } from "@/lib/sse";
 
@@ -19,6 +20,7 @@ export interface LiveTick {
 
 export function useTickSubscriptions(slugs: readonly string[] | null) {
   const [ticks, setTicks] = useState<Record<string, LiveTick>>({});
+  const qc = useQueryClient();
   const held = useRef<ReadonlySet<string>>(new Set());
 
   /* the held set moves with the data; the connection does not */
@@ -55,8 +57,14 @@ export function useTickSubscriptions(slugs: readonly string[] | null) {
         };
       });
     };
-    return subscribeStream("/api/stream", listener);
-  }, [enabled]);
+    return subscribeStream("/api/stream", listener, {
+      // ticks were missed: refetch the marks, then drop the overlay that
+      // would otherwise keep showing pre-disconnect prices over them
+      onResync: () => {
+        void qc.invalidateQueries({ queryKey: ["portfolio"] }).then(() => setTicks({}));
+      },
+    });
+  }, [enabled, qc]);
 
   return ticks;
 }

@@ -5,11 +5,11 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { fmtVol } from "@/lib/format";
 import { useAuth } from "@/auth/AuthContext";
+import { useMarketSearch } from "@/hooks/useMarketSearch";
 import { useMarketsStream, useStreamLive } from "@/hooks/useMarketStream";
 import MarketCard from "@/components/MarketCard";
 import QueryError from "@/components/QueryError";
 import CreateMarketModal from "@/components/CreateMarketModal";
-import type { MarketCardData } from "@meridian/contracts";
 
 function SkeletonGrid() {
   return (
@@ -33,14 +33,12 @@ export default function Home() {
   const [showCreate, setShowCreate] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
-  const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ["markets"],
-    queryFn: api.markets,
-  });
+  const { markets, isLoading, isError, refetch, partial, hasMore, loadMore, loadingMore } =
+    useMarketSearch(query, cat === "All" ? "" : cat);
+  /* exchange-wide: the paged list only knows its own page */
+  const { data: index } = useQuery({ queryKey: ["categories"], queryFn: api.categories });
   useMarketsStream(true); // live prices on cards + tape
   const streamLive = useStreamLive();
-
-  const markets: MarketCardData[] | undefined = data?.markets;
 
   /* "/" focuses search from anywhere — keyboard actions skip animation */
   useEffect(() => {
@@ -62,33 +60,19 @@ export default function Home() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const cats = useMemo(() => {
-    if (!markets) return ["All"];
-    return ["All", ...Array.from(new Set(markets.map((m) => m.category)))];
-  }, [markets]);
-
-  const filtered = useMemo(() => {
-    if (!markets) return [];
-    const q = query.trim().toLowerCase();
-    return markets.filter((m) => {
-      const catOk = cat === "All" || m.category === cat;
-      const qOk =
-        !q ||
-        m.question.toLowerCase().includes(q) ||
-        m.category.toLowerCase().includes(q) ||
-        m.ticker.toLowerCase().includes(q);
-      return catOk && qOk;
-    });
-  }, [markets, cat, query]);
+  const cats = useMemo(
+    () => ["All", ...(index?.categories ?? []).map((c) => c.name)],
+    [index],
+  );
 
   const totals = useMemo(() => {
-    if (!markets) return null;
+    if (!index) return null;
     return {
-      count: markets.length,
-      volume: markets.reduce((s, m) => s + m.volumeCents, 0),
-      traders: markets.reduce((s, m) => s + m.traders, 0),
+      count: index.categories.reduce((s, c) => s + c.count, 0),
+      volume: index.categories.reduce((s, c) => s + c.volumeCents, 0),
+      traders: index.categories.reduce((s, c) => s + c.traders, 0),
     };
-  }, [markets]);
+  }, [index]);
 
   return (
     <main>
@@ -185,7 +169,11 @@ export default function Home() {
           </div>
           {markets && (
             <span className="result-count">
-              {filtered.length} market{filtered.length === 1 ? "" : "s"}
+              {partial && markets.length === 0
+                ? "Searching…"
+                : `${markets.length}${partial ? "+" : ""} ${
+                    markets.length === 1 && !partial ? "market" : "markets"
+                  }`}
             </span>
           )}
         </div>
@@ -194,12 +182,23 @@ export default function Home() {
           <SkeletonGrid />
         ) : isError ? (
           <QueryError what="markets" onRetry={() => refetch()} />
-        ) : filtered.length > 0 ? (
-          <div className="markets-grid">
-            {filtered.map((m, i) => (
-              <MarketCard key={m.id} market={m} index={i} />
-            ))}
-          </div>
+        ) : markets && markets.length > 0 ? (
+          <>
+            <div className="markets-grid">
+              {markets.map((m, i) => (
+                <MarketCard key={m.id} market={m} index={i} />
+              ))}
+            </div>
+            {hasMore && (
+              <div className="load-more">
+                <button className="btn-ghost" onClick={loadMore} disabled={loadingMore}>
+                  {loadingMore ? "Loading…" : "Show more markets"}
+                </button>
+              </div>
+            )}
+          </>
+        ) : partial ? (
+          <SkeletonGrid />
         ) : (
           <div className="empty-state">
             <b>No markets match.</b> Try a different search or category — or
