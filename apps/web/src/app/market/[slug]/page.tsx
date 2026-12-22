@@ -192,7 +192,7 @@ export default function MarketDetail() {
             )}
           </div>
 
-          {intelConfigured && <BriefCard slug={market.slug} />}
+          {intelConfigured && <BriefCard slug={market.slug} settled={settled} />}
 
           <RecentTrades market={market} />
 

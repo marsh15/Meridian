@@ -3,10 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 import redis.asyncio
-from fastapi import HTTPException
 from sqlalchemy import text
 
-from app import ratelimit
 from app import redis as cache
 from app.config import Settings, settings
 from app.db import engine
@@ -61,14 +59,6 @@ async def test_post_limit_counts_chunks(client, monkeypatch):
         )
         assert response.status_code == 413
         assert response.headers["cache-control"] == "no-store"
-
-
-async def test_global_intel_budget_across_users(client, monkeypatch):
-    monkeypatch.setattr(settings, "intel_global_per_hour", 1)
-    await ratelimit.charge_intel({"id": 1})
-    with pytest.raises(HTTPException) as exc:
-        await ratelimit.charge_intel({"id": 2})
-    assert exc.value.status_code == 429
 
 
 async def test_redis_failure_omits_connection_details(caplog, monkeypatch):

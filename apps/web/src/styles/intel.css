@@ -14,6 +14,11 @@
 }
 
 .intel-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   background: var(--down-soft);
   color: var(--down);
   border: 1px solid rgba(189, 53, 36, 0.3);
@@ -229,15 +234,15 @@
   padding: 2px 8px;
   border-radius: 999px;
 }
-.qbadge.high {
+.qbadge.q-high {
   color: var(--up);
   background: var(--up-soft);
 }
-.qbadge.medium {
+.qbadge.q-medium {
   color: var(--accent-2);
   background: rgba(138, 109, 29, 0.1);
 }
-.qbadge.low {
+.qbadge.q-low {
   color: var(--muted);
   background: var(--surface-2);
 }
@@ -351,21 +356,14 @@
   font-size: 11px;
 }
 
-.explain-pending {
-  margin: 8px 0 0;
-  font-size: 12.5px;
-  color: var(--muted);
-}
-
-.explain-error {
-  margin: 8px 0 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--down);
-}
-
 .explain-body {
   margin-top: 10px;
+}
+.explain-facts {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
 }
 .explain-narrative {
   margin: 0 0 10px;
@@ -376,12 +374,25 @@
   text-wrap: pretty;
 }
 
-/* drivers — horizontal chips, kind + weight */
-.driver-chips {
-  display: flex;
-  flex-wrap: wrap;
+/* drivers — kind + weight, with the evidence readable beside it */
+.driver-list {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  display: grid;
   gap: 6px;
-  margin-bottom: 8px;
+}
+.driver-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12.5px;
+}
+.driver-evidence {
+  color: var(--ink-soft);
+  flex: 1 1 24ch;
+  min-width: 0;
 }
 .driver-chip {
   display: inline-flex;
@@ -410,24 +421,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.explain-sources {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  margin-top: 8px;
-}
-.explain-sources a {
-  font-size: 11.5px;
-  color: var(--muted);
-  text-decoration: underline;
-  text-decoration-color: var(--border-strong);
-  text-underline-offset: 2px;
-  transition: color var(--dur-med) ease;
-}
-.explain-sources a:hover {
-  color: var(--accent);
-}
-
 /* confidence — same tint scale as the quality badges */
 .conf {
   margin-left: auto;
@@ -448,5 +441,32 @@
 }
 .conf-low {
   color: var(--muted);
+  background: var(--surface-2);
+}
+
+/* ---------- shared: waiting, failing, and saying it's an AI ---------- */
+.intel-pending {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.intel-elapsed {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.ai-notice {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  max-width: 70ch;
+}
+.ai-notice b {
+  color: var(--ink-soft);
+}
+.brief-foot .ai-notice {
+  margin: 0;
+}
+.src-row:target {
   background: var(--surface-2);
 }

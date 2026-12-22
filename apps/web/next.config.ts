@@ -8,6 +8,13 @@ const nextConfig: NextConfig = {
   output: "standalone",
   transpilePackages: ["@meridian/contracts"],
   outputFileTracingRoot: path.join(__dirname, "../../"),
+  experimental: {
+    // Next drops a proxied request after 30 s by default, which cut off every
+    // AI generation slower than that while the model kept running (and
+    // billing). Above the API's own bound: LLM_TIMEOUT_S (240 at most) plus
+    // source retrieval (12). Streams ping every 15 s, well inside it.
+    proxyTimeout: 300_000,
+  },
   async rewrites() {
     // API + SSE live on the FastAPI service in dev and behind the same
     // origin in prod deployments — no CORS in the browser's path.

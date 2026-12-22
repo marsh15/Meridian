@@ -170,6 +170,24 @@ always-on container host (Render, Railway, a VPS) is the right shape; the
 SSE responses are marked `no-transform` so intermediate proxies don't
 buffer them.
 
+## Turning on hosted AI
+
+AI briefs and "Explain this range" are off in this profile, and they cost
+nothing while `LLM_BASE_URL` is unset. Before setting it, decide a budget:
+
+1. Set a hard spending cap in the provider's own dashboard. The app's limits
+   count calls, not money.
+2. Pick `INTEL_GLOBAL_PER_DAY` (default 200) so that the worst day fits the
+   budget. One generation is one model call, or two when the first answer
+   comes back empty or the provider rejects JSON mode; each is limited to
+   1,400 output tokens.
+3. Apply migration `m0014`, then set `LLM_BASE_URL`, `LLM_API_KEY` and
+   `LLM_MODEL` as Render secrets.
+4. With the same settings in your shell, run `python -m app.admin intel-check`.
+   It makes one short model call.
+
+To turn it off again, clear `LLM_BASE_URL`. Trading never depends on it.
+
 ## Scaling past one machine
 
 - A second API process: set `REDIS_URL` (e.g. Upstash) and rate limits

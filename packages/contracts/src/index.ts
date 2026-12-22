@@ -139,7 +139,7 @@ export const IntelSourceSchema = z.object({
   url: z.string(),
   publisher: z.string(),
   publishedAt: z.string().nullable().optional(),
-  quality: z.enum(["high", "medium", "low"]).default("medium"),
+  quality: z.enum(["high", "medium", "low"]).nullable().default(null), // the model's opinion
 });
 
 export const CasePointSchema = z.object({
@@ -171,6 +171,7 @@ export const DriverSchema = z.object({
   kind: z.enum(["trade_flow", "news", "lifecycle", "liquidity", "other"]),
   weight: z.number(),
   evidence: z.string(),
+  citation: z.number().nullable().optional(),
 });
 
 export const ExplanationSchema = z.object({
@@ -179,6 +180,16 @@ export const ExplanationSchema = z.object({
   confidence: z.enum(["low", "medium", "high"]),
   range: z.string(),
   window: z.object({ from: z.string(), to: z.string() }),
+  /* computed by the exchange, not the model (absent on older artifacts) */
+  facts: z
+    .object({
+      startPrice: z.number().nullable(),
+      endPrice: z.number().nullable(),
+      trades: z.number(),
+      yesBoughtCents: z.number(),
+      yesSoldCents: z.number(),
+    })
+    .optional(),
   sources: z.array(
     z.object({
       idx: z.number(),
@@ -189,6 +200,7 @@ export const ExplanationSchema = z.object({
     }),
   ),
   generatedAt: z.string().optional(),
+  model: z.string().optional(),
 });
 
 /* GET /api/intel/status: whether the LLM behind briefs/explanations is set up */

@@ -2,20 +2,18 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import { safeHttpUrl } from "@/lib/safeUrl";
 import { useAuth } from "@/auth/AuthContext";
-import { fmtDate } from "@/lib/format";
+import {
+  AiNotice,
+  Cite,
+  CitedText,
+  IntelError,
+  IntelPending,
+  SourceList,
+} from "@/components/IntelBits";
 import type { CasePoint } from "@meridian/contracts";
 
-/* superscript citation number → anchors to the numbered row in the
-   sources list below */
-function Cite({ n }: { n: number }) {
-  return (
-    <a className="cite" href={`#intel-src-${n}`}>
-      {n}
-    </a>
-  );
-}
+const SRC = "intel-src";
 
 function CaseList({
   points,
@@ -34,7 +32,7 @@ function CaseList({
         {points.map((p, i) => (
           <li key={i} className="case-point">
             {p.claim}
-            {p.citation != null && <Cite n={p.citation} />}
+            {p.citation != null && <Cite n={p.citation} prefix={SRC} />}
           </li>
         ))}
       </ul>
@@ -42,14 +40,15 @@ function CaseList({
   );
 }
 
-export default function BriefCard({ slug }: { slug: string }) {
+export default function BriefCard({ slug, settled }: { slug: string; settled: boolean }) {
   const { user } = useAuth();
   const qc = useQueryClient();
 
   // own query key (not under ["market", slug]): tick-driven invalidations
-  // must not re-run the LLM-cached brief fetch
+  // must not re-run the LLM-cached brief fetch. Settlement does: the API
+  // retires a brief about odds that no longer exist
   const { data: brief, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ["brief", slug],
+    queryKey: ["brief", slug, settled],
     queryFn: () => api.marketBrief(slug),
   });
 
@@ -59,10 +58,6 @@ export default function BriefCard({ slug }: { slug: string }) {
       qc.invalidateQueries({ queryKey: ["brief", slug] });
     },
   });
-
-  const genLabel = generate.isPending ? "Generating… (~1 min)" : "Generate brief";
-  const genError =
-    generate.error instanceof Error ? generate.error.message : null;
 
   if (isLoading) {
     return (
@@ -81,23 +76,21 @@ export default function BriefCard({ slug }: { slug: string }) {
     return (
       <section className="card brief-card">
         <div className="intel-label">AI brief</div>
-        <div className="intel-error">
-          {error instanceof Error ? error.message : "Couldn't load the brief."}
-        </div>
+        <IntelError error={error} onRetry={() => void refetch()} />
       </section>
     );
   }
 
   if (!brief) {
+    if (settled) return null; // nothing left to forecast
     return (
       <section className="card brief-card">
         <div className="brief-empty">
           <div>
             <div className="intel-label">AI brief</div>
             <p className="brief-empty-copy">
-              A generated research note for this market — bull/bear case,
-              upcoming catalysts, and cited sources. Generation runs a local
-              model and takes about a minute.
+              A research note written by an AI for this market: the case for
+              and against, upcoming catalysts, and the sources it used.
             </p>
           </div>
           <div className="brief-empty-actions">
@@ -106,19 +99,18 @@ export default function BriefCard({ slug }: { slug: string }) {
               onClick={() => generate.mutate()}
               disabled={!user || generate.isPending}
             >
-              {genLabel}
+              {generate.isPending ? "Generating…" : "Generate brief"}
             </button>
             {!user && <span className="brief-hint">Sign in first</span>}
           </div>
         </div>
-        {genError && <div className="intel-error">{genError}</div>}
+        <IntelPending active={generate.isPending} what="Finding sources and writing the brief." />
+        {generate.isError && (
+          <IntelError error={generate.error} onRetry={() => generate.mutate()} />
+        )}
       </section>
     );
   }
-
-  const generatedAt = brief.generatedAt
-    ? new Date(brief.generatedAt).toLocaleString("en-US")
-    : null;
 
   return (
     <section className="card brief-card">
@@ -129,7 +121,9 @@ export default function BriefCard({ slug }: { slug: string }) {
         </span>
       </div>
       <h3 className="brief-headline">{brief.headline}</h3>
-      <p className="brief-summary">{brief.summary}</p>
+      <p className="brief-summary">
+        <CitedText text={brief.summary} sources={brief.sources} prefix={SRC} />
+      </p>
 
       {(brief.bullish.length > 0 || brief.bearish.length > 0) && (
         <div className="brief-cases">
@@ -146,7 +140,7 @@ export default function BriefCard({ slug }: { slug: string }) {
               <li key={i} className="catalyst-row">
                 <span className="catalyst-what">
                   {c.what}
-                  {c.citation != null && <Cite n={c.citation} />}
+                  {c.citation != null && <Cite n={c.citation} prefix={SRC} />}
                 </span>
                 {c.whenHint && <span className="when-chip">{c.whenHint}</span>}
               </li>
@@ -157,41 +151,20 @@ export default function BriefCard({ slug }: { slug: string }) {
 
       {brief.sourceNote && <p className="brief-note">{brief.sourceNote}</p>}
 
-      {brief.sources.length > 0 && (
-        <div className="brief-sources">
-          <div className="intel-label">Sources</div>
-          <ol className="src-list">
-            {brief.sources.map((s) => (
-              <li key={s.idx} id={`intel-src-${s.idx}`} className="src-row">
-                <span className="src-idx">[{s.idx}]</span>
-                <a
-                  className="src-title"
-                  href={safeHttpUrl(s.url) ?? "#"}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={(e) => {
-                    if (safeHttpUrl(s.url) == null) e.preventDefault();
-                  }}
-                >
-                  {s.title}
-                </a>
-                <span className="src-meta">
-                  {s.publisher}
-                  {s.publishedAt && <> · {fmtDate(s.publishedAt)}</>}
-                </span>
-                <span className={`qbadge q-${s.quality}`}>{s.quality}</span>
-              </li>
-            ))}
-          </ol>
-        </div>
-      )}
+      <div className="brief-sources">
+        <div className="intel-label">Sources</div>
+        {brief.sources.length > 0 ? (
+          <SourceList sources={brief.sources} prefix={SRC} />
+        ) : (
+          <p className="brief-note">
+            No relevant news or reference pages were found, so this brief rests on this
+            market&apos;s own prices and trades.
+          </p>
+        )}
+      </div>
 
       <div className="brief-foot">
-        <span className="brief-meta">
-          {brief.model && <>via {brief.model}</>}
-          {brief.model && generatedAt && " · "}
-          {generatedAt && <>generated {generatedAt}</>}
-        </span>
+        <AiNotice model={brief.model} generatedAt={brief.generatedAt} />
         <button
           className="btn-mini"
           onClick={() => void refetch()}
@@ -200,7 +173,6 @@ export default function BriefCard({ slug }: { slug: string }) {
           {isFetching ? "Checking…" : "Check for updates"}
         </button>
       </div>
-      {genError && <div className="intel-error">{genError}</div>}
     </section>
   );
 }

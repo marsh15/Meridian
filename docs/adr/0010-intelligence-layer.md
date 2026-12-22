@@ -49,8 +49,7 @@ liquidity|other`, weights 0-1) with a confidence grade.
 Artifacts, not calls. Briefs and explanations persist in
 `intel_artifacts` with the model name and generation time; reads are
 cheap cache hits (12h for briefs, 15 min per range for explanations)
-and both share one rate-limit scope (6/hour/user by default) because
-each miss costs a model call. Generation is authenticated; a 404 on the
+and both share one set of limits because each miss costs a model call. Generation is authenticated; a 404 on the
 brief read is "nothing yet", not an error.
 
 The event timeline is deterministic. Large trades (at least the
@@ -74,3 +73,52 @@ explains itself even with the LLM off.
   expires, the user can generate a new one. Prices still flow over SSE.
 - Hosted upgrades are one env pair away (LLM_BASE_URL + LLM_API_KEY),
   with retrieval quality (a real search API) as the natural next rung.
+
+## Amendment (2026-12-22, Phase 9)
+
+**Hosted AI is off.** `LLM_BASE_URL` is unset in `render.yaml`, so the site
+shows no AI panels and makes no model calls. Turning it on is a spending
+decision for the owner, not a deploy detail. Steps are in
+[deploy.md](../deploy.md#turning-on-hosted-ai).
+
+What changed:
+
+- *Limits are counted in Postgres* (`intel_usage`, migration `m0014`): 6 an
+  hour per user, 60 an hour and 200 a day for everyone. In-process counters
+  reset each time a free Render instance woke up. If the count can't be read,
+  no call is made. A call the provider refused, or couldn't be reached for, is
+  given back; a timeout or an unusable answer is not, because it may have
+  been billed.
+- *One generation per artifact at a time.* Later requests wait for the result.
+- *The web proxy allows 300 s.* Next cuts proxied requests at 30 s by default,
+  so slower generations failed in the browser while the model kept running.
+  `LLM_TIMEOUT_S` now bounds the whole model step and can't exceed 240.
+- *Failures are told apart:* 503 unavailable, 504 too slow, 502 unusable
+  answer, 409 nothing to write about, 429 limit reached. The panels show the
+  elapsed time, and offer a retry only where retrying can help.
+- *Explanations use the chart's window.* "All" starts at the first price
+  rather than in 2020, news is searched for and filtered to that window, and a
+  range with no trades or price change is refused without calling the model.
+- *Grounding covers prose too.* Bracketed numbers without a source are
+  removed, a "news" driver is dropped when no news was found, and a source or
+  explanation the model didn't rate is no longer shown as "medium".
+- *The prompt states* today's date, whether the outcome is known, and that the
+  price is a probability. Without that, qwen3:1.7b reported a future event as
+  past and read 34¢ as the price of Bitcoin.
+- *Explanations show exchange data* (start and end price, trades, flow) that
+  the server computed, next to the model's text.
+- *Syndicated copies* of one story count as one source.
+- *Settling a market retires* its earlier briefs and explanations, and settled
+  markets can't be briefed.
+- *Every panel says it is AI-generated,* that it can be wrong and isn't
+  advice, and names the model and time.
+
+A citation proves the source exists and was given to the model. It does not
+prove the source supports the claim; that is why the panels ask readers to
+check.
+
+**Model quality.** Checked live on 2026-12-22 with qwen3:1.7b: a brief took
+2 min 50 s and an explanation 2 min 8 s on a busy laptop. Even with the
+better prompt it reversed a price move and invented a catalyst. It is good
+enough to develop against, not to publish. Judge any hosted model on real
+markets before switching it on.

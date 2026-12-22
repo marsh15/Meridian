@@ -183,18 +183,33 @@ async def _within_budget(coro, name: str) -> list[RawSource]:
         return []
 
 
-async def gather_sources(query: str, *, limit: int = 8) -> list[RawSource]:
-    """News first (dated, citable), Wikipedia for background; deduped."""
-    news, wiki = await asyncio.gather(
-        _within_budget(news_search(query, limit), "news"),
-        _within_budget(wiki_background(query, 2), "wikipedia"),
-    )
+async def gather_sources(
+    query: str, *, limit: int = 8, since: datetime | None = None
+) -> list[RawSource]:
+    """News first (dated, citable), Wikipedia for background; deduped.
+
+    With `since`, only news published from then until now: the search itself
+    is narrowed (its default ranking favours older, popular stories), and
+    undated background is left out because it can't be placed in time."""
+    if since is None:
+        news, wiki = await asyncio.gather(
+            _within_budget(news_search(query, limit), "news"),
+            _within_budget(wiki_background(query, 2), "wikipedia"),
+        )
+    else:
+        # `after:` has day resolution; the exact cut is made below
+        found = await _within_budget(
+            news_search(f"{query} after:{since:%Y-%m-%d}", limit * 3), "news")
+        now = datetime.now(UTC)
+        news = [s for s in found if s.published_at and since <= s.published_at <= now][:limit]
+        wiki = []
     seen: set[str] = set()
     out: list[RawSource] = []
     for src in [*news, *wiki]:
-        key = src.url.rsplit("?", 1)[0]
-        if not src.url or key in seen:
+        # the same story syndicated by two outlets is one piece of evidence
+        keys = {src.url.rsplit("?", 1)[0], re.sub(r"\W+", " ", src.title.lower()).strip()}
+        if not src.url or keys & seen:
             continue
-        seen.add(key)
+        seen |= keys
         out.append(src)
     return out

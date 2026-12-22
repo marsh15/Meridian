@@ -32,7 +32,7 @@ def _src(title, publisher="Reuters", days_old=1, url=None):
 def _patch_pipeline(monkeypatch, module, model_output, sources):
     calls = []
 
-    async def fake_gather(query, *, limit=8):
+    async def fake_gather(query, *, limit=8, since=None):
         return sources
 
     async def fake_chat(messages, *, max_tokens=1400):
@@ -240,6 +240,9 @@ async def test_explain_cache_hits_spend_no_quota(client, alice, fake_redis, monk
         "question": "Do cached explanations stay free for the viewer?",
         "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
     })).json()["market"]["slug"]
+    r = await client.post(f"/api/markets/{slug}/orders", json={
+        "side": "yes", "action": "buy", "dollarsCents": 3000})
+    assert r.status_code == 200, r.text
     url = f"/api/markets/{slug}/explain"
     assert (await client.post(f"{url}?range=1d")).status_code == 200
     for _ in range(3):

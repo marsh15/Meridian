@@ -103,7 +103,9 @@ endpoint + key works too). Without it the AI brief and "Explain this
 range" panels are hidden (the web app asks `GET /api/intel/status`), and
 the chart's event-timeline markers work regardless.
 For a local model that needs more than the default 60 seconds to answer,
-set `LLM_TIMEOUT_S` to a value that fits the machine.
+set `LLM_TIMEOUT_S` to a value that fits the machine (240 at most).
+`uv run python -m app.admin intel-check` (in `services/api`) tests the news,
+Wikipedia and model connections.
 
 The event backbone runs alongside: `make db` brings up Postgres + Kafka
 (single-node KRaft), `make events` runs the outbox→Kafka relay and the

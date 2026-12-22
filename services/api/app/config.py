@@ -117,10 +117,15 @@ class Settings(BaseSettings):
     llm_base_url: str = ""
     llm_api_key: str = ""
     llm_model: str = "qwen3:1.7b"
+    # the whole model step, retry included. Must stay under the web proxy's
+    # limit (apps/web/next.config.ts), or the browser gives up first
     llm_timeout_s: float = 60.0
     intel_cache_hours: float = 12.0
     intel_requests_per_hour: int = 6
     intel_global_per_hour: int = 60
+    # the spending bound with a hosted model: generations per rolling day,
+    # counted in the database so a restart can't reset it
+    intel_global_per_day: int = 200
     max_sse_streams: int = 100
     max_request_bytes: int = 65536
     aggregate_reads_per_minute: int = 60
@@ -167,6 +172,13 @@ class Settings(BaseSettings):
     def _abandon_window(cls, v: float) -> float:
         if v < 1:
             raise ValueError("MARKET_ABANDON_AFTER_DAYS must be at least 1")
+        return v
+
+    @field_validator("llm_timeout_s")
+    @classmethod
+    def _llm_timeout(cls, v: float) -> float:
+        if not 0 < v <= 240:
+            raise ValueError("LLM_TIMEOUT_S must be between 0 and 240")
         return v
 
     @field_validator("retention_batch")

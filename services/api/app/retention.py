@@ -3,6 +3,7 @@
 - sessions: until expires_at. An expired session is rejected anyway.
 - intel_artifacts: INTEL_ARTIFACT_RETENTION_DAYS (30). Only rows inside
   INTEL_CACHE_HOURS are ever read; never purged inside that window.
+- intel_usage: 2 days. Limits look back one day at most.
 - idempotency_keys: IDEMPOTENCY_RETENTION_HOURS (168, minimum 24). The web
   client makes a fresh key per order click, so retries land within seconds.
 - outbox_events: app/outbox_cleanup.py (published rows; lifecycle events kept).
@@ -68,6 +69,13 @@ async def purge_intel_artifacts(max_batches: int = 50) -> int:
     )
 
 
+async def purge_intel_usage(max_batches: int = 50) -> int:
+    # the longest window anything counts is a day (app/intel/usage.py)
+    return await _purge_batches(
+        "intel_usage", "id", "created_at < now() - interval '2 days'", {}, max_batches
+    )
+
+
 def idempotency_retention() -> timedelta:
     return timedelta(hours=max(MIN_IDEMPOTENCY_HOURS, settings.idempotency_retention_hours))
 
@@ -87,6 +95,7 @@ async def run_once() -> dict[str, int]:
     jobs = {
         "sessions": purge_expired_sessions,
         "intel_artifacts": purge_intel_artifacts,
+        "intel_usage": purge_intel_usage,
         "idempotency_keys": purge_idempotency_keys,
     }
     if settings.outbox_cleanup_enabled:

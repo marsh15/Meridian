@@ -117,13 +117,6 @@ async def reset_limit(user: dict = Depends(require_user)) -> dict:
     return user
 
 
-async def charge_intel(user: dict) -> None:
-    """Briefs and explanations: charged only when a model call will run.
-    Cache hits are free, so callers check the cache first."""
-    await _enforce("intel", f"u{user['id']}", settings.intel_requests_per_hour, 3600)
-    await _enforce("intel_global", "all", settings.intel_global_per_hour, 3600)
-
-
 async def aggregate_limit(request: Request) -> None:
     """One shared IP budget for expensive uncached reads."""
     await _enforce("aggregates", _client_ip(request), settings.aggregate_reads_per_minute, 60)

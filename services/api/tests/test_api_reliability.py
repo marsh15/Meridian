@@ -94,10 +94,14 @@ async def test_other_requests_progress_during_retrieval(
         },
     )
     slug = market.json()["market"]["slug"]
+    # an explanation needs something to have happened
+    order = await client.post(f"/api/markets/{slug}/orders", json={
+        "side": "yes", "action": "buy", "dollarsCents": 1000})
+    assert order.status_code == 200, order.text
     started, resume = asyncio.Event(), asyncio.Event()
     baseline = engine.pool.checkedout()
 
-    async def stalled_retrieval(query):
+    async def stalled_retrieval(query, **_kwargs):
         started.set()
         await resume.wait()
         raise LLMError("test upstream unavailable")
