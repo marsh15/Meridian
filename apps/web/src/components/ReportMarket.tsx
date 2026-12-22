@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import { api } from "@/lib/api";
 import { useAuth } from "@/auth/AuthContext";
 import { useToast } from "@/components/Toast";
@@ -51,7 +52,8 @@ function ReportDialog({ slug, onClose }: { slug: string; onClose: () => void }) 
     }
   }
 
-  return (
+  // the side panel it is opened from is its own layer, below the page's text
+  return createPortal(
     <div className={`modal-overlay ${closing ? "closing" : ""}`} {...overlayProps}>
       <div
         className="modal card"
@@ -95,6 +97,7 @@ function ReportDialog({ slug, onClose }: { slug: string; onClose: () => void }) 
           </button>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

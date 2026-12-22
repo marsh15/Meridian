@@ -19,8 +19,9 @@ orders fill instantly against the LMSR market maker, and the double-entry
 ledger reconciles every fill ([deploy profile](docs/deploy.md)).
 
 Free-tier caveats: after ~15 min idle the service sleeps, so the first
-load pays a ~50 s cold start (an optional external uptime monitor on
-`/api/health`, see [docs/deploy.md](docs/deploy.md), can keep it warm), and
+load pays a ~50 s cold start (a scheduled workflow checks the site every
+half hour, see [monitoring](docs/deploy.md#monitoring), but doesn't keep it
+awake), and
 this profile scales the architecture down: settlement runs inline
 with Redis, Kafka, and Temporal off. Rate limits fall back to per-process
 counters when Redis is unavailable. The full stack runs locally with `make dev` below.
