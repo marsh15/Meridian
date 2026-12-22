@@ -1,17 +1,52 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 
 /* Escape to close, body scroll lock, a short exit animation before the
    caller actually unmounts the modal, and the keyboard behavior
    aria-modal="true" promises: Tab cycles inside the dialog, and focus
    returns to the trigger on close. Attach the returned ref to the
-   [role="dialog"] element. */
+   [role="dialog"] element and spread `overlayProps` on the backdrop.
+
+   Two modals can overlap for a moment (the palette opens sign-in while it
+   fades out), so the scroll lock is counted and a closing modal leaves focus
+   alone when another one already has it. */
+let locks = 0;
+
+/* Safari doesn't focus a button when it is clicked, so the opener has to be
+   remembered from the press itself. A key press means focus is the truth. */
+let pressed: HTMLElement | null = null;
+if (typeof document !== "undefined") {
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      pressed = e.target instanceof Element ? e.target.closest("button, a[href]") : null;
+    },
+    true,
+  );
+  document.addEventListener("keydown", () => (pressed = null), true);
+}
+
+function opener(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  const active = document.activeElement;
+  return active instanceof HTMLElement && active !== document.body ? active : pressed;
+}
+
+function lockScroll() {
+  if (locks++ === 0) document.body.style.overflow = "hidden";
+}
+function unlockScroll() {
+  if (--locks === 0) document.body.style.overflow = "";
+}
+
 export function useModalLifecycle(onClose: () => void) {
   const [closing, setClosing] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const triggerRef = useRef<HTMLElement | null>(null);
+  /* read while rendering: by the time effects run, autoFocus has moved focus
+     into the dialog and the opener is no longer known */
+  const [trigger] = useState(opener);
 
   const close = useCallback(() => {
     if (closing) return;
@@ -20,7 +55,8 @@ export function useModalLifecycle(onClose: () => void) {
   }, [closing, onClose]);
 
   useEffect(() => {
-    triggerRef.current = document.activeElement as HTMLElement | null;
+    /* a dialog without an autoFocus field still has to take focus */
+    if (!dialogRef.current?.contains(document.activeElement)) focusables()[0]?.focus();
 
     function focusables(): HTMLElement[] {
       const root = dialogRef.current;
@@ -51,12 +87,13 @@ export function useModalLifecycle(onClose: () => void) {
     }
 
     window.addEventListener("keydown", onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    lockScroll();
     return () => {
       window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prev;
-      triggerRef.current?.focus?.();
+      unlockScroll();
+      const active = document.activeElement;
+      if (!active || active === document.body || !active.closest('[role="dialog"], dialog[open]'))
+        trigger?.focus?.();
     };
   }, []);
 
@@ -65,5 +102,13 @@ export function useModalLifecycle(onClose: () => void) {
     if (timer.current) clearTimeout(timer.current);
   }, []);
 
-  return { closing, close, dialogRef };
+  /* on press, not click: a text selection that starts in a field and ends on
+     the backdrop would otherwise close the form and lose what was typed */
+  const overlayProps = {
+    onPointerDown: (e: PointerEvent) => {
+      if (e.target === e.currentTarget && e.button === 0) close();
+    },
+  };
+
+  return { closing, close, dialogRef, overlayProps };
 }

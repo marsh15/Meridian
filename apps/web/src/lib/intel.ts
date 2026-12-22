@@ -7,12 +7,8 @@ export function intelErrorMessage(err: unknown): string {
     if (err.status === 401) return "Your session ended. Sign in and try again.";
     if (err.status === 503 && err.message.includes("LLM_BASE_URL"))
       return "AI features are turned off on this site.";
-    // a proxy's error page has no JSON message
-    if (err.status >= 500 && err.message === "Request failed")
-      return "The AI request failed on the way. Try again.";
     return err.message;
   }
-  if (err instanceof TypeError) return "Couldn't reach the server. Check your connection.";
   return "Something went wrong. Try again.";
 }
 

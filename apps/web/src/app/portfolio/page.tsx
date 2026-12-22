@@ -6,8 +6,10 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { fmtMoney } from "@/lib/format";
 import { useAuth } from "@/auth/AuthContext";
+import { useStreamLive } from "@/hooks/useMarketStream";
 import { useTickSubscriptions } from "@/hooks/useTickSubscriptions";
-import { PageHead, Pnl, SideBadge, StatusPill, TableSkeleton } from "@/components/LedgerBits";
+import QueryError from "@/components/QueryError";
+import { PageHead, Pnl, PositionLine, SideBadge, StatusPill, TableSkeleton } from "@/components/LedgerBits";
 
 /* One live row per held slug+side — everything the tick moves, precomputed */
 interface LiveView {
@@ -35,6 +37,7 @@ export default function PortfolioPage() {
     [positions],
   );
   const ticks = useTickSubscriptions(slugs);
+  const streamLive = useStreamLive();
 
   /* local patch: mark every held row to the tick's yes price — NO shares
      price off the other side of the book */
@@ -68,6 +71,7 @@ export default function PortfolioPage() {
     [positions, live],
   );
 
+  const costBasis = (positions ?? []).reduce((s, p) => s + p.costCents, 0);
   const netWorth = data ? data.cashCents + positionsValue : 0;
 
   /* net worth flashes with each tick — direction vs the previous render */
@@ -107,17 +111,12 @@ export default function PortfolioPage() {
     );
   }
 
-  if (error) {
+  /* a failed refresh keeps the book on screen */
+  if (error && !data) {
     return (
       <main className="wrap page">
-        <div className="empty-state">
-          <b>Couldn&apos;t load your book.</b> The exchange didn&apos;t answer.
-          <div className="empty-actions">
-            <button className="btn-ghost" onClick={() => refetch()}>
-              Try again
-            </button>
-          </div>
-        </div>
+        <PageHead eyebrow="Portfolio · the terminal" title="Your book." />
+        <QueryError what="your book" error={error} onRetry={() => void refetch()} />
       </main>
     );
   }
@@ -144,7 +143,7 @@ export default function PortfolioPage() {
       <PageHead
         eyebrow="Portfolio · the terminal"
         title="Your book."
-        sub="Every position marked to the last trade — prices stream in live over SSE, nothing here waits on a refresh."
+        sub="Every position marked to the last trade, and repriced as new trades come in."
       />
 
       <div className="stat-row">
@@ -161,6 +160,10 @@ export default function PortfolioPage() {
           <b>{fmtMoney(positionsValue)}</b>
         </div>
         <div className="stat">
+          <div className="label">Unrealized P&amp;L</div>
+          <Pnl cents={positionsValue - costBasis} />
+        </div>
+        <div className="stat">
           <div className="label">Realized P&amp;L</div>
           <Pnl cents={data.realizedPnlCents} />
         </div>
@@ -170,14 +173,14 @@ export default function PortfolioPage() {
         <div>
           <h2 className="section-title">Positions</h2>
           <p className="section-sub">
-            Sizes, cost basis and cash settled by the exchange — price, value
-            and P&amp;L move with the tape
+            A position leaves this list when you sell it or its market settles.{" "}
+            {user && <Link href={`/u/id/${user.id}`}>See your recent trades</Link>}
           </p>
         </div>
         {rows.length > 0 && (
           <span className="live-pill">
-            <span className="live-dot" aria-hidden="true" />
-            Live prices
+            <span className={`live-dot ${streamLive ? "" : "off"}`} aria-hidden="true" />
+            {streamLive ? "Live prices" : "Reconnecting"}
           </span>
         )}
       </div>
@@ -199,10 +202,10 @@ export default function PortfolioPage() {
             <thead>
               <tr>
                 <th scope="col">Market</th>
-                <th scope="col">Side</th>
-                <th scope="col" className="num">Shares</th>
+                <th scope="col" className="hide-sm">Side</th>
+                <th scope="col" className="num hide-sm">Shares</th>
                 <th scope="col" className="num hide-sm">Cost</th>
-                <th scope="col" className="num">Price</th>
+                <th scope="col" className="num hide-sm">Price</th>
                 <th scope="col" className="num">Value</th>
                 <th scope="col" className="num">P&amp;L</th>
                 <th scope="col" className="hide-sm">Status</th>
@@ -218,13 +221,19 @@ export default function PortfolioPage() {
                         {p.question}
                       </Link>
                       <span className="ledger-ticker">{p.ticker}</span>
+                      <PositionLine
+                        side={p.side}
+                        shares={p.shares}
+                        price={l?.price ?? p.priceCents}
+                        status={l?.status ?? p.status}
+                      />
                     </th>
-                    <td>
+                    <td className="hide-sm">
                       <SideBadge side={p.side} />
                     </td>
-                    <td className="num">{Number(p.shares.toFixed(2))}</td>
+                    <td className="num hide-sm">{Number(p.shares.toFixed(2))}</td>
                     <td className="num hide-sm">{fmtMoney(p.costCents)}</td>
-                    <td className="num">
+                    <td className="num hide-sm">
                       <span
                         className={l?.flash ? `tick-flash ${l.flash}` : undefined}
                         key={l ? l.tickAt : "base"}

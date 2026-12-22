@@ -1,5 +1,5 @@
 /* phase 4 — pages track styles; kept separate so parallel work never
-   touches app.css (imported at the top of app.css) */
+   touches app.css (loaded after it, see layout.tsx) */
 
 /* ============================================================
    NEW PAGES — portfolio terminal, leaderboard, trader profile,
@@ -9,7 +9,7 @@
 
 /* ---------- shared page chrome ---------- */
 .page {
-  padding: 36px 0 64px;
+  padding-block: 36px 64px;
 }
 
 .page-head {
@@ -18,7 +18,7 @@
   justify-content: space-between;
   gap: 18px;
   flex-wrap: wrap;
-  margin-bottom: 10px;
+  margin-bottom: 26px;
 }
 
 .page-head-main {
@@ -151,16 +151,54 @@
   color: var(--muted);
 }
 
+.only-sm {
+  display: none;
+}
+
+/* eight columns on a tablet: tighter cells keep P&L on screen */
+@media (max-width: 900px) {
+  .ledger thead th,
+  .ledger tbody th,
+  .ledger tbody td {
+    padding-inline: 10px;
+  }
+}
+
 @media (max-width: 640px) {
   .ledger .hide-sm {
     display: none;
   }
+  .only-sm {
+    display: block;
+  }
   .ledger {
-    min-width: 560px;
+    min-width: 0;
+  }
+  .ledger-market {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .ledger-market-link {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+  }
+  .ledger-line {
+    margin-top: 3px;
+    font-size: 12px;
+    color: var(--ink-soft);
+    font-variant-numeric: tabular-nums;
   }
 }
 
 /* ---------- signed figures & pills ---------- */
+.section-sub a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .pnl.up {
   color: var(--up);
 }
@@ -351,8 +389,10 @@
 }
 
 /* ---------- leaderboard ---------- */
-.lb-ledger {
-  min-width: 620px;
+@media (min-width: 641px) {
+  .lb-ledger {
+    min-width: 620px;
+  }
 }
 .rank-col {
   width: 56px;
@@ -376,7 +416,6 @@
 .rank.podium-3 {
   color: var(--accent-2);
   font-size: 15px;
-  opacity: 0.8;
 }
 .trader-link {
   color: var(--ink);
@@ -550,6 +589,7 @@
 }
 .cat-all {
   display: inline-flex;
+  min-height: 24px;
   align-items: center;
   gap: 6px;
   margin-bottom: 18px;

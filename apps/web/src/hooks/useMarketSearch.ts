@@ -51,8 +51,10 @@ export function useMarketSearch(query: string, category = "") {
 
   return {
     markets,
-    isLoading: first.isLoading,
-    isError: first.isError || (paged && remote.isError),
+    /* pending, not loading: offline the fetch is paused, which is not "empty" */
+    isLoading: first.isPending,
+    isError: markets === undefined && (first.isError || (paged && remote.isError)),
+    error: first.error ?? remote.error,
     refetch: () => (first.isError ? first.refetch() : remote.refetch()),
     /* results may still grow: more pages, or the server hasn't answered */
     partial: paged && (remote.hasNextPage || remote.isLoading || q !== query.trim()),

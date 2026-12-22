@@ -284,7 +284,8 @@ async def seed_demo_activity(session) -> None:
                      "p": round(amount_cents / shares), "amt": amount_cents, "at": at},
                 )
                 await session.execute(
-                    text("UPDATE positions SET shares = GREATEST(positions.shares - :sh, 0) "
+                    text("UPDATE positions SET shares = GREATEST(positions.shares - :sh, 0), "
+                         "cost_cents = ROUND(cost_cents * GREATEST(1 - CAST(:sh AS numeric) / shares, 0)) "
                          "WHERE user_id = :u AND market_id = :m AND side = :s"),
                     {"u": uid, "m": m["id"], "sh": shares, "s": side},
                 )

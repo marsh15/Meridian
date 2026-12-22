@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { fmtVol, fmtDate } from "@/lib/format";
+import { changeLabel, fmtVol, fmtCloseDate } from "@/lib/format";
 import type { MarketCardData } from "@meridian/contracts";
 import Sparkline from "./Sparkline";
 
@@ -10,7 +10,7 @@ export default function MarketCard({
   market: MarketCardData;
   index?: number;
 }) {
-  const up = market.change24h >= 0;
+  const change = changeLabel(market.change24h);
   const resolved = market.status === "resolved";
 
   return (
@@ -30,9 +30,7 @@ export default function MarketCard({
         ) : market.status === "closed" ? (
           <span className="badge closed">Closed</span>
         ) : (
-          <span className={`badge ${up ? "up" : "down"}`}>
-            {up ? "▲" : "▼"} {Math.abs(market.change24h)}¢
-          </span>
+          <span className={`badge ${change.dir}`}>{change.text}</span>
         )}
       </div>
 
@@ -49,7 +47,7 @@ export default function MarketCard({
         <div className="mc-meta">
           <b>{fmtVol(market.volumeCents)}</b> vol
           <br />
-          Ends {fmtDate(market.closesAt)}
+          Ends {fmtCloseDate(market.closesAt)}
         </div>
       </div>
     </Link>

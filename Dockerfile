@@ -29,6 +29,10 @@ COPY packages/contracts packages/contracts
 # baked into the standalone server: MERIDIAN_API_URL is read now, not at
 # container start. Unset, it targets the API loopback (127.0.0.1:8393) that
 # the entrypoint binds, which is what this image needs
+# The site's own address, for link previews on prerendered pages (Render passes
+# service env vars as build args). Unset only means localhost in those tags.
+ARG RENDER_EXTERNAL_URL=""
+ARG CORS_ORIGINS=""
 RUN pnpm --filter meridian-web exec next build
 
 # ---------- stage 3: API venv (uv-managed python, final paths) ----------

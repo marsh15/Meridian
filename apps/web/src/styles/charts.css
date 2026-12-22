@@ -1,5 +1,5 @@
 /* phase 4 — charts track styles; kept separate so parallel work never
-   touches app.css (imported at the top of app.css) */
+   touches app.css (loaded after it, see layout.tsx) */
 
 /* lightweight-charts mount point. The canvas paints itself transparent so
    the card surface and the body's paper grain read through the chart —

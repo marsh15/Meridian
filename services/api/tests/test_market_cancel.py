@@ -69,6 +69,7 @@ async def test_cancel_refunds_cost_basis_and_clears_escrow(client, alice, bob, u
                       json={"side": "yes", "action": "sell", "shares": round(shares / 2, 4)})
     assert r.status_code == 200, r.text
     alice_cost = r.json()["position"]["yes"]["costCents"]
+    assert alice_cost == 2_500  # half sold, half the cost stays at risk
     alice_before, bob_before = await _balance(ca), await _balance(cb)
 
     out = await cancel_market(await _market_id(slug), "creator")

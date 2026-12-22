@@ -23,7 +23,6 @@ describe("AI errors", () => {
   it("never shows configuration names or bare proxy failures", () => {
     const off = "Intelligence layer not configured — set LLM_BASE_URL.";
     expect(intelErrorMessage(new ApiError(503, off))).not.toContain("LLM_BASE_URL");
-    expect(intelErrorMessage(new ApiError(500, "Request failed"))).toContain("Try again");
     expect(intelErrorMessage(new ApiError(504, "The AI took too long to answer. Try again."))).toBe(
       "The AI took too long to answer. Try again.",
     );

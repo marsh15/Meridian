@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/auth/AuthContext";
+import { useToast } from "@/components/Toast";
 import { fmtMoney } from "@/lib/format";
 import { AnimatedNumber } from "@/components/AnimatedPrice";
 import { isMacPlatform } from "@/hooks/useHotkeys";
@@ -32,9 +33,31 @@ function ResetIcon() {
   );
 }
 
+function SignOutIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M9 4H5v16h4M15 8l4 4-4 4M19 12H9"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+const NAV = [
+  ["/", "Markets"],
+  ["/leaderboard", "Leaderboard"],
+  ["/categories", "Categories"],
+  ["/portfolio", "Portfolio"],
+] as const;
+
 export default function Header() {
   const { user, ready, logout, resetAccount, openAuth } = useAuth();
   const pathname = usePathname();
+  const showToast = useToast();
   const resetDialog = useRef<HTMLDialogElement>(null);
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState("");
@@ -50,6 +73,7 @@ export default function Header() {
     try {
       await resetAccount();
       resetDialog.current?.close();
+      showToast("Account reset. Your balance is back to $1,000.");
     } catch (err) {
       setResetError(err instanceof Error ? err.message : "Unable to reset your account.");
     } finally {
@@ -58,7 +82,7 @@ export default function Header() {
   }
 
   return (
-    <header className="site-header">
+    <header className={`site-header ${ready && user ? "signed-in" : ""}`}>
       <div className="wrap header-inner">
         <Link href="/" className="logo" aria-label="Meridian home">
           <span className="logo-mark" aria-hidden="true">
@@ -69,19 +93,12 @@ export default function Header() {
           <span className="logo-word">Meridian</span>
         </Link>
 
-        <nav className="header-nav">
-          <Link href="/" aria-current={pathname === "/" ? "page" : undefined}>
-            Markets
-          </Link>
-          <Link href="/leaderboard" aria-current={pathname === "/leaderboard" ? "page" : undefined}>
-            Leaderboard
-          </Link>
-          <Link href="/categories" aria-current={pathname === "/categories" ? "page" : undefined}>
-            Categories
-          </Link>
-          <Link href="/portfolio" aria-current={pathname === "/portfolio" ? "page" : undefined}>
-            Portfolio
-          </Link>
+        <nav className="header-nav" aria-label="Main">
+          {NAV.map(([href, label]) => (
+            <Link key={href} href={href} aria-current={pathname === href ? "page" : undefined}>
+              {label}
+            </Link>
+          ))}
         </nav>
 
         <div className="header-spacer" />
@@ -99,12 +116,17 @@ export default function Header() {
         </button>
 
         {ready && user && (
-          <div className="user-chip" title={`Signed in as ${user.email}`}>
+          <Link
+            className="user-chip"
+            href={`/u/id/${user.id}`}
+            title={`Signed in as ${user.email}`}
+            aria-label={`${user.displayName}, your public profile`}
+          >
             <span className="user-avatar" aria-hidden="true">
               {user.displayName.slice(0, 1).toUpperCase()}
             </span>
             <span className="user-name">{user.displayName}</span>
-          </div>
+          </Link>
         )}
         {ready && user && (
           <div className="balance-pill" title="Virtual balance">
@@ -126,7 +148,7 @@ export default function Header() {
               }}
             >
               <ResetIcon />
-              Reset
+              <span className="action-label">Reset</span>
             </button>
             <dialog
               ref={resetDialog}
@@ -150,8 +172,16 @@ export default function Header() {
                 </button>
               </div>
             </dialog>
-            <button className="btn-ghost" onClick={() => logout().catch(() => {})}>
-              Sign out
+            <button
+              className="btn-ghost"
+              onClick={() =>
+                logout().catch(() =>
+                  showToast("Couldn't sign you out. Check your connection and try again.", true),
+                )
+              }
+            >
+              <SignOutIcon />
+              <span className="action-label">Sign out</span>
             </button>
           </div>
         ) : ready ? (

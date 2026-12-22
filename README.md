@@ -88,7 +88,8 @@ make test        # API: math, money, concurrency, idempotency, lifecycle, pagina
 make typecheck   # web: tsc --noEmit
 make test-unit   # web: Vitest, lib/amm.ts mirror against Python-engine fixtures
 pnpm --filter meridian-web exec playwright install chromium
-make test-e2e    # web: Playwright happy path (creator opens and resolves, a second user trades); boots the stack on a production build
+make test-e2e    # web: Playwright in Chromium (trading and settlement, AI failure states, every screen at four widths, lost connections); boots the stack on a production build
+pnpm --filter meridian-web test:e2e:all   # the same in Firefox and WebKit too, against a running stack (playwright install firefox webkit)
 pnpm --filter meridian-web build
 ```
 
@@ -230,7 +231,8 @@ Dockerfile         single-container production image (Next standalone + API)
 - Product surface: Lightweight Charts with range switcher, volume pane,
   and lifecycle markers; a portfolio terminal with live P&L off the
   global SSE stream; ⌘K command palette and keyboard trading
-  (B/S/Y/N/Esc); leaderboard, trader profiles, and a categories index;
+  (B/S/Y/N/Esc, with an off switch in the footer); searches and
+  categories live in the URL; leaderboard, trader profiles, and a categories index;
   tabular prices everywhere with Motion used only where it means
   something (tweened digits on ticks/fills, the fill toast).
 

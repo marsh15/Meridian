@@ -202,7 +202,7 @@ async def test_leaderboard_and_portfolio_read_the_journal(client, alice, bob, us
     b = next(x for x in board if x["trader"] == "Bob")
     assert a["cashCents"] == 100_000 - 5_000
     assert a["mintedCents"] == 100_000
-    assert a["realizedPnlCents"] == -5_000  # unrealized loss doesn't show here
+    assert a["realizedPnlCents"] == 0  # bought, sold nothing: spent, not lost
     assert a["volumeCents"] == 5_000
     assert b["volumeCents"] == 2_500
     assert board[0]["realizedPnlCents"] >= board[1]["realizedPnlCents"]
@@ -210,7 +210,7 @@ async def test_leaderboard_and_portfolio_read_the_journal(client, alice, bob, us
     p = (await ca.get("/api/portfolio")).json()
     assert p["cashCents"] == 95_000
     assert p["mintedCents"] == 100_000
-    assert p["realizedPnlCents"] == -5_000
+    assert p["realizedPnlCents"] == 0
     assert len(p["positions"]) == 1
     pos = p["positions"][0]
     assert pos["side"] == "yes" and pos["shares"] > 0
@@ -238,3 +238,96 @@ async def test_post_mint_and_burn_helpers(client, alice):
         await post_burn(session, alice["id"], 200, "test burn")
     assert await _ledger_balance(KIND_USER_CASH, user_id=alice["id"]) == 100_300
     assert await _ledger_balance(KIND_SYSTEM) == -100_300  # system absorbs the mint
+
+
+async def test_realized_pnl_counts_only_what_was_sold(client, alice):
+    """Everywhere it is shown: selling half realizes half, holding the rest
+    realizes nothing, and realized + unrealized explains the net worth."""
+    m = await _create_market(client)
+    bought = await _buy(client, m["slug"], 100)
+    held = bought["position"]["yes"]["shares"]
+    r = await client.post(f"/api/markets/{m['slug']}/orders", json={
+        "side": "yes", "action": "sell", "shares": round(held / 2, 4),
+    })
+    assert r.status_code == 200, r.text
+    proceeds = r.json()["fill"]["amountCents"]
+
+    p = (await client.get("/api/portfolio")).json()
+    assert p["realizedPnlCents"] == pytest.approx(proceeds - 5_000, abs=1)
+    unrealized = sum(x["pnlCents"] for x in p["positions"])
+    assert p["netWorthCents"] == p["mintedCents"] + p["realizedPnlCents"] + unrealized
+
+    board = (await client.get("/api/leaderboard")).json()["leaderboard"]
+    profile = (await client.get(f"/api/users/id/{alice['id']}")).json()["user"]
+    mine = next(e for e in board if e["id"] == alice["id"])
+    assert mine["realizedPnlCents"] == profile["realizedPnlCents"] == p["realizedPnlCents"]
+
+
+async def test_accounts_older_than_the_ledger_do_not_rank_by_their_balance(client, alice):
+    """The seeded traders entered the ledger with a genesis entry, not a
+    signup mint. Their balance is not profit."""
+    async with engine.begin() as conn:
+        uid = (await conn.execute(text(
+            "INSERT INTO users (email, password_hash, display_name, balance_cents) "
+            "VALUES ('old@test.io', '!', 'Old Timer', 90000) RETURNING id"))).scalar_one()
+        account = (await conn.execute(text(
+            "INSERT INTO ledger_accounts (kind, user_id) VALUES ('user_cash', :u) RETURNING id"),
+            {"u": uid})).scalar_one()
+        system = (await conn.execute(text(
+            "SELECT id FROM ledger_accounts WHERE kind = 'system'"))).scalar_one()
+        await conn.execute(text(
+            "INSERT INTO ledger_entries (transaction_id, account_id, direction, amount_cents, "
+            "ref_type) VALUES ('genesis', :a, 'debit', 90000, 'genesis'), "
+            "('genesis', :s, 'credit', 90000, 'genesis')"), {"a": account, "s": system})
+    m = await _create_market(client)
+    async with engine.begin() as conn:  # the other $100 is in a position
+        await conn.execute(text(
+            "INSERT INTO positions (user_id, market_id, side, shares, cost_cents) "
+            "SELECT :u, id, 'yes', 150, 10000 FROM markets WHERE slug = :s"),
+            {"u": uid, "s": m["slug"]})
+
+    board = (await client.get("/api/leaderboard")).json()["leaderboard"]
+    old = next(e for e in board if e["trader"] == "Old Timer")
+    assert old["mintedCents"] == 100_000
+    assert old["realizedPnlCents"] == 0
+    profile = (await client.get(f"/api/users/id/{uid}")).json()["user"]
+    assert profile["realizedPnlCents"] == 0
+
+
+async def test_partial_sells_keep_the_cost_of_the_rest(client, alice):
+    m = await _create_market(client)
+    shares = (await _buy(client, m["slug"], 100))["position"]["yes"]["shares"]
+    left = shares
+    for _ in range(2):  # sell half, then half of what is left
+        left = round(left / 2, 4)
+        r = await client.post(f"/api/markets/{m['slug']}/orders", json={
+            "side": "yes", "action": "sell", "shares": left})
+        assert r.status_code == 200, r.text
+    assert r.json()["position"]["yes"]["costCents"] == pytest.approx(2_500, abs=2)
+
+
+async def test_migration_rebuilds_wiped_cost_basis(client, alice, bob, user_client):
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parents[1] / "alembic/versions/m0015_repair_cost_basis.py"
+    spec = importlib.util.spec_from_file_location("m0015", path)
+    m0015 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m0015)
+
+    m = await _create_market(client)
+    shares = (await _buy(client, m["slug"], 100))["position"]["yes"]["shares"]
+    r = await client.post(f"/api/markets/{m['slug']}/orders", json={
+        "side": "yes", "action": "sell", "shares": round(shares / 4, 4)})
+    assert r.status_code == 200, r.text
+    await _buy(client, m["slug"], 20)
+    cb = await user_client("bob@test.io")
+    await _buy(cb, m["slug"], 30, side="no")  # never sold: not touched
+    await cb.aclose()
+
+    async with engine.begin() as conn:
+        await conn.execute(text("UPDATE positions SET cost_cents = 2000 WHERE side = 'yes'"))
+        assert await conn.run_sync(m0015.repair) == 1
+        costs = dict((await conn.execute(text("SELECT side, cost_cents FROM positions"))).all())
+        assert costs == {"yes": 9_500, "no": 3_000}
+        assert await conn.run_sync(m0015.repair) == 0  # safe to run twice

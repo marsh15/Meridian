@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.amm import price_yes
 from app.db import get_session
-from app.routers.ledger import NET_MINTED_SUM
+from app.routers.ledger import NET_MINTED_SUM, realized_pnl
 
 router = APIRouter(prefix="/api")
 
@@ -114,6 +114,8 @@ async def _profile(session: AsyncSession, u) -> dict:
         await session.execute(
             text(f"""
                 SELECT {USER_CASH_SUM} AS cash_cents, {NET_MINTED_SUM} AS minted_cents,
+                       (SELECT COALESCE(SUM(cost_cents), 0) FROM positions
+                         WHERE user_id = :u) AS held_cents,
                        COALESCE(SUM(e.amount_cents) FILTER (WHERE e.ref_type = 'trade'), 0)
                          AS volume_cents
                 FROM ledger_accounts a
@@ -154,7 +156,9 @@ async def _profile(session: AsyncSession, u) -> dict:
             "displayName": u["display_name"],
             "joinedAt": u["created_at"].isoformat(),
             "cashCents": int(money.cash_cents) if money else 0,
-            "realizedPnlCents": (int(money.cash_cents) - int(money.minted_cents)) if money else 0,
+            "realizedPnlCents": realized_pnl(
+                int(money.cash_cents), int(money.minted_cents), int(money.held_cents)
+            ) if money else 0,
             "volumeCents": int(money.volume_cents) if money else 0,
             "tradesCount": int(trades_count),
         },

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { fmtVol } from "@/lib/format";
+import { homeHref } from "@/lib/homeUrl";
 import MarketCard from "@/components/MarketCard";
 import { GridSkeleton, PageHead } from "@/components/LedgerBits";
 import QueryError from "@/components/QueryError";
@@ -15,7 +16,7 @@ function catId(name: string): string {
 
 export default function CategoriesPage() {
   /* heaviest desks first; each shows its three biggest markets */
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, error, refetch } = useQuery({
     queryKey: ["categories"],
     queryFn: api.categories,
   });
@@ -37,21 +38,21 @@ export default function CategoriesPage() {
         title="The index."
         sub={
           totals
-            ? `${totals.cats} desks · ${totals.markets} live contracts · ${fmtVol(totals.volume)} traded across the exchange`
+            ? `${totals.cats} desks · ${totals.markets} markets · ${fmtVol(totals.volume)} traded across the exchange`
             : "Every market on the exchange, filed by desk."
         }
       />
 
-      {isError ? (
-        <QueryError what="markets" onRetry={() => refetch()} />
-      ) : isLoading || !groups ? (
+      {error && !groups ? (
+        <QueryError what="categories" error={error} onRetry={() => refetch()} />
+      ) : !groups ? (
         <GridSkeleton label="Loading categories" />
       ) : groups.length === 0 ? (
         <div className="empty-state">
           <b>No markets yet.</b> The board is blank — open the first contract
           yourself.
           <div className="empty-actions">
-            <Link className="btn btn-primary" href="/">
+            <Link className="btn btn-primary" href="/?new=1">
               Create a market
             </Link>
           </div>
@@ -84,8 +85,9 @@ export default function CategoriesPage() {
                     {fmtVol(g.volumeCents)} traded
                   </p>
                 </div>
-                <Link className="cat-all" href="/">
-                  All {g.count} {g.count === 1 ? "market" : "markets"}
+                <Link className="cat-all" href={homeHref({ category: g.name })}>
+                  {g.count === 1 ? "See the market" : `All ${g.count} markets`}
+                  <span className="vh"> in {g.name}</span>
                   <span aria-hidden="true">→</span>
                 </Link>
               </div>

@@ -7,6 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.amm import price_yes
+from app.config import settings
 from app.db import get_session
 from app.deps import require_user
 from app.ledger import reconcile
@@ -19,15 +20,24 @@ USER_CASH_SUM = (
     "                 ELSE -e.amount_cents END), 0)"
 )
 # Net play money issued to the trader: mints (signup, reset top-ups) minus
-# burns (reset clawbacks). Realized P&L = cash − net minted, so a reset
-# leaves P&L unchanged whichever way it moves the balance; counting only
-# mints would keep a loser's loss on the board but erase a winner's gain.
+# burns (reset clawbacks), so a reset leaves P&L unchanged whichever way it
+# moves the balance; counting only mints would keep a loser's loss on the
+# board but erase a winner's gain. Accounts older than the ledger have no
+# signup mint: their opening entry is the cash they happened to hold, and the
+# stake every account started with stands in for the mint.
 NET_MINTED_SUM = (
-    "COALESCE(SUM(CASE WHEN e.direction = 'debit' AND e.ref_type = 'mint' "
-    "                  THEN e.amount_cents "
-    "                  WHEN e.direction = 'credit' AND e.ref_type = 'burn' "
-    "                  THEN -e.amount_cents ELSE 0 END), 0)"
+    "(COALESCE(SUM(CASE WHEN e.direction = 'debit' AND e.ref_type = 'mint' "
+    "                   THEN e.amount_cents "
+    "                   WHEN e.direction = 'credit' AND e.ref_type = 'burn' "
+    "                   THEN -e.amount_cents ELSE 0 END), 0)"
+    f" + CASE WHEN BOOL_OR(e.ref_type = 'genesis') THEN {settings.start_balance_cents} ELSE 0 END)"
 )
+
+
+def realized_pnl(cash: int, minted: int, open_cost: int) -> int:
+    """What the trader made on shares already sold or settled. Money sitting
+    in open positions is spent but not lost, so its cost is added back."""
+    return cash - minted + open_cost
 
 
 @router.get("/ledger/reconcile")
@@ -50,7 +60,8 @@ async def leaderboard(
     # Rank first, then total volume for the winners only. Cash is
     # users.balance_cents, the projection every ledger post updates in the
     # same transaction (app/ledger.py; reconcile() proves the equality), so
-    # ranking reads mints and burns, not every trade's ledger entries.
+    # ranking reads mints, burns and open positions, not every trade's
+    # ledger entries.
     rows = (
         await session.execute(
             text("""
@@ -60,23 +71,35 @@ async def leaderboard(
                                     WHEN direction = 'credit' AND ref_type = 'burn'
                                     THEN -amount_cents ELSE 0 END) AS cents
                     FROM ledger_entries WHERE ref_type IN ('mint', 'burn') GROUP BY account_id
-                ), top AS (
+                ), genesis AS (
+                    SELECT DISTINCT account_id FROM ledger_entries
+                    WHERE transaction_id = 'genesis' AND direction = 'debit'
+                ), held AS (
+                    SELECT user_id, SUM(cost_cents) AS cents FROM positions
+                    WHERE cost_cents > 0 GROUP BY user_id
+                ), ranked AS (
                     SELECT u.id, u.display_name, a.id AS account_id,
-                           u.balance_cents AS cash_cents, COALESCE(mi.cents, 0) AS minted_cents
+                           u.balance_cents AS cash_cents,
+                           COALESCE(mi.cents, 0)
+                             + CASE WHEN g.account_id IS NULL THEN 0 ELSE :stake END
+                             AS minted_cents,
+                           COALESCE(h.cents, 0) AS held_cents
                     FROM users u
                     LEFT JOIN ledger_accounts a ON a.kind = 'user_cash' AND a.user_id = u.id
                     LEFT JOIN minted mi ON mi.account_id = a.id
-                    ORDER BY u.balance_cents - COALESCE(mi.cents, 0) DESC,
-                             u.balance_cents DESC, u.id
-                    LIMIT :lim
+                    LEFT JOIN genesis g ON g.account_id = a.id
+                    LEFT JOIN held h ON h.user_id = u.id
+                ), top AS (
+                    SELECT *, cash_cents - minted_cents + held_cents AS realized_cents
+                    FROM ranked ORDER BY realized_cents DESC, cash_cents DESC, id LIMIT :lim
                 )
                 SELECT top.*,
                        (SELECT COALESCE(SUM(e.amount_cents), 0) FROM ledger_entries e
                         WHERE e.account_id = top.account_id AND e.ref_type = 'trade')
                          AS volume_cents
-                FROM top ORDER BY cash_cents - minted_cents DESC, cash_cents DESC, id
+                FROM top ORDER BY realized_cents DESC, cash_cents DESC, id
             """),
-            {"lim": limit},
+            {"lim": limit, "stake": settings.start_balance_cents},
         )
     ).mappings().all()
     return {
@@ -86,7 +109,7 @@ async def leaderboard(
                 "trader": r["display_name"],
                 "cashCents": int(r["cash_cents"]),
                 "mintedCents": int(r["minted_cents"]),
-                "realizedPnlCents": int(r["cash_cents"]) - int(r["minted_cents"]),
+                "realizedPnlCents": int(r["realized_cents"]),
                 "volumeCents": int(r["volume_cents"]),
             }
             for r in rows
@@ -104,6 +127,8 @@ async def portfolio(
             text(f"""
                 SELECT {USER_CASH_SUM} AS cash_cents,
                        {NET_MINTED_SUM} AS minted_cents,
+                       (SELECT COALESCE(SUM(cost_cents), 0) FROM positions
+                         WHERE user_id = :u) AS held_cents,
                        COALESCE(SUM(e.amount_cents) FILTER (WHERE e.ref_type = 'trade'), 0)
                          AS volume_cents
                 FROM ledger_accounts a
@@ -149,7 +174,7 @@ async def portfolio(
     return {
         "cashCents": cash_cents,
         "mintedCents": minted,
-        "realizedPnlCents": cash_cents - minted,
+        "realizedPnlCents": realized_pnl(cash_cents, minted, int(cash.held_cents)) if cash else 0,
         "volumeCents": int(cash.volume_cents) if cash else 0,
         "positionsValueCents": sum(p["valueCents"] for p in out),
         "netWorthCents": cash_cents + sum(p["valueCents"] for p in out),

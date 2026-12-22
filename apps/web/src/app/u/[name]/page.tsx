@@ -4,9 +4,10 @@ import { useMemo } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { api } from "@/lib/api";
+import { api, isNotFound } from "@/lib/api";
+import QueryError from "@/components/QueryError";
 import { fmtDate, fmtMoney, fmtVol, timeAgo } from "@/lib/format";
-import { Pnl, SideBadge, StatusPill, TableSkeleton } from "@/components/LedgerBits";
+import { Pnl, PositionLine, SideBadge, StatusPill, TableSkeleton } from "@/components/LedgerBits";
 
 export default function TraderPage() {
   const params = useParams<{ name?: string; id?: string }>();
@@ -22,11 +23,10 @@ export default function TraderPage() {
     }
   }, [raw]);
 
-  const { data, error, isLoading } = useQuery({
+  const { data, error, refetch } = useQuery({
     queryKey: ["user", id, name],
     queryFn: () => id ? api.userProfileById(id) : api.userProfile(name as string),
     enabled: !!id || !!name,
-    retry: false,
   });
 
   /* the profile carries the first page; the rest loads on request */
@@ -38,13 +38,14 @@ export default function TraderPage() {
     enabled: false,
   });
 
-  if (error) {
+  if (isNotFound(error)) {
     return (
       <main className="wrap notfound">
-        <h2>Trader not found</h2>
+        <h1>Trader not found</h1>
         <p>
-          No account goes by &ldquo;{name ?? id}&rdquo; — it may have been renamed or
-          never existed.
+          {name
+            ? `No account goes by “${name}”. It may have been renamed or never existed.`
+            : "This profile doesn't exist."}
         </p>
         <div className="notfound-actions">
           <Link className="btn btn-primary" href="/leaderboard">
@@ -58,7 +59,16 @@ export default function TraderPage() {
     );
   }
 
-  if (isLoading || !data) {
+  if (error && !data) {
+    return (
+      <main className="wrap page">
+        <h1 className="vh">Trader profile</h1>
+        <QueryError what="this profile" error={error} onRetry={() => void refetch()} />
+      </main>
+    );
+  }
+
+  if (!data) {
     return (
       <main className="wrap page" aria-busy="true" aria-label="Loading trader profile">
         <div className="profile-skel" aria-hidden="true">
@@ -133,11 +143,11 @@ export default function TraderPage() {
             <thead>
               <tr>
                 <th scope="col">Market</th>
-                <th scope="col">Side</th>
-                <th scope="col" className="num">Shares</th>
-                <th scope="col" className="num">Price</th>
+                <th scope="col" className="hide-sm">Side</th>
+                <th scope="col" className="num hide-sm">Shares</th>
+                <th scope="col" className="num hide-sm">Price</th>
                 <th scope="col" className="num">Value</th>
-                <th scope="col">Status</th>
+                <th scope="col" className="hide-sm">Status</th>
               </tr>
             </thead>
             <tbody>
@@ -148,14 +158,15 @@ export default function TraderPage() {
                       {p.question}
                     </Link>
                     <span className="ledger-ticker">{p.ticker}</span>
+                    <PositionLine {...p} price={p.priceCents} />
                   </th>
-                  <td>
+                  <td className="hide-sm">
                     <SideBadge side={p.side} />
                   </td>
-                  <td className="num">{Number(p.shares.toFixed(2))}</td>
-                  <td className="num">{p.priceCents}¢</td>
+                  <td className="num hide-sm">{Number(p.shares.toFixed(2))}</td>
+                  <td className="num hide-sm">{p.priceCents}¢</td>
                   <td className="num">{fmtMoney(p.valueCents)}</td>
-                  <td>
+                  <td className="hide-sm">
                     <StatusPill status={p.status} />
                   </td>
                 </tr>
@@ -171,7 +182,7 @@ export default function TraderPage() {
             onClick={() => void more.fetchNextPage()}
             disabled={more.isFetching}
           >
-            {more.isFetching ? "Loading…" : more.isError ? "Try again" : "Show more positions"}
+            {more.isFetching ? "Loading…" : more.isError ? "Couldn't load more. Try again" : "Show more positions"}
           </button>
         </div>
       )}

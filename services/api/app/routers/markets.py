@@ -87,7 +87,8 @@ async def _trades_page(
     next_before = rows[-1]["id"] if has_more and rows else None
     trades = [
         {
-            "id": t["id"], "trader": t["display_name"], "side": t["side"],
+            "id": t["id"], "trader": t["display_name"], "traderId": t["user_id"],
+            "side": t["side"],
             "action": t["action"], "shares": decimal_shares(t["shares"]),
             "priceCents": t["price_cents"], "amountCents": int(t["amount_cents"]),
             "at": t["created_at"].isoformat(),
@@ -392,7 +393,7 @@ async def market_detail(
     )
     holders = (
         await session.execute(
-            text("SELECT p.side, p.shares, u.display_name FROM positions p "
+            text("SELECT p.side, p.shares, p.user_id, u.display_name FROM positions p "
                  "JOIN users u ON u.id = p.user_id "
                  "WHERE p.market_id = :m AND p.shares > 0.004 "
                  "ORDER BY p.shares DESC LIMIT 6"),
@@ -421,7 +422,7 @@ async def market_detail(
             tradesNextBeforeId=trades_next,
             historyNextBeforeId=history_next,
             holders=[
-                {"trader": h["display_name"], "side": h["side"],
+                {"trader": h["display_name"], "traderId": h["user_id"], "side": h["side"],
                  "shares": round(float(h["shares"]), 1)}
                 for h in holders
             ],
@@ -798,8 +799,10 @@ async def place_order(
                 {"a": amount_cents, "id": u["id"]},
             )
             await session.execute(
+                # the cast matters: next to a bigint, an untyped ratio is bound
+                # as an integer and 0.5 becomes 0
                 text("UPDATE positions SET shares = shares - :sh, "
-                     "cost_cents = ROUND(cost_cents * :r) WHERE id = :id"),
+                     "cost_cents = ROUND(cost_cents * CAST(:r AS numeric)) WHERE id = :id"),
                 {"sh": clamped, "r": Decimal(str(kept_ratio)), "id": pos["id"]},
             )
             await session.execute(

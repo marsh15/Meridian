@@ -1,5 +1,5 @@
 /* phase 4 — palette track styles; kept separate so parallel work never
-   touches app.css (imported at the top of app.css) */
+   touches app.css (loaded after it, see layout.tsx) */
 
 /* ---------- shared kbd hint (generalizes .search-kbd from app.css) ---------- */
 .palette-kbd,

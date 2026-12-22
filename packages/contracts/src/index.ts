@@ -29,6 +29,7 @@ export const MarketSummarySchema = z.object({
   volumeCents: z.number(),
   traders: z.number(),
   creatorName: z.string().nullable(),
+  creatorId: z.number().nullable().optional(),
   /* open/closed markets: when the lifecycle sweep cancels and refunds the
      market if it is still unresolved (docs/market-lifecycle.md) */
   autoCancelAt: z.string().nullable().optional(),
@@ -62,6 +63,7 @@ export const CategoriesSchema = z.object({
 export const TradeSchema = z.object({
   id: z.number(),
   trader: z.string(),
+  traderId: z.number().optional(), // profile link
   side: z.string(),
   action: z.string(),
   shares: z.number(),
@@ -72,6 +74,7 @@ export const TradeSchema = z.object({
 
 export const HolderSchema = z.object({
   trader: z.string(),
+  traderId: z.number().optional(),
   side: z.string(),
   shares: z.number(),
 });

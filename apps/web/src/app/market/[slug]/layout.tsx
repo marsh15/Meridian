@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import { fetchForMeta, pageMeta } from "@/lib/siteMeta";
 
 /* Server wrapper so market pages get a real title + link preview instead
    of the site default — the page itself is a client component. The API
@@ -12,27 +13,29 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
-  const base = process.env.MERIDIAN_API_URL ?? "http://127.0.0.1:8393";
-  try {
-    const res = await fetch(`${base}/api/markets/${encodeURIComponent(slug)}`, {
-      next: { revalidate: 30 },
-    });
-    if (res.ok) {
-      const body = (await res.json()) as {
-        market?: { question?: string; price?: number; category?: string };
-      };
-      const m = body.market;
-      if (m?.question) {
-        return {
-          title: `${m.question} — Meridian`,
-          description: `YES at ${m.price}¢ · ${m.category} · trade instant-fill on Meridian`,
-        };
-      }
-    }
-  } catch {
-    /* fall through to the default */
+  const path = encodeURIComponent(slug);
+  const { body, missing } = await fetchForMeta(`/api/markets/${path}`);
+  const m = (
+    body as {
+      market?: { question?: string; price?: number; category?: string; status?: string; outcome?: string };
+    } | null
+  )?.market;
+  if (m?.question) {
+    const state =
+      m.status === "resolved"
+        ? `Resolved ${m.outcome === "yes" ? "YES" : "NO"}`
+        : m.status === "cancelled"
+          ? "Cancelled and refunded"
+          : `The crowd puts YES at ${m.price}%`;
+    return pageMeta(
+      m.question,
+      `${state} · ${m.category} · play-money prediction market on Meridian`,
+      `/market/${path}`,
+    );
   }
-  return { title: "Market — Meridian" };
+  return missing
+    ? { title: "Market not found", robots: { index: false } }
+    : { title: "Market" };
 }
 
 export default function MarketLayout({ children }: { children: ReactNode }) {

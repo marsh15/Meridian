@@ -1,10 +1,10 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { fmtMoney } from "@/lib/format";
-import { idempotencyKey } from "@/lib/safeUrl";
+import { createOrderKeys, orderErrorMessage } from "@/lib/orderKeys";
 import { useAuth } from "@/auth/AuthContext";
 import type { MarketDetail } from "@meridian/contracts";
 
@@ -24,6 +24,8 @@ export default function PositionCard({
   // would race the first and lose loudly. One sell at a time, each with
   // its own idempotency key so retries dedupe server-side.
   const inFlight = useRef(false);
+  const [selling, setSelling] = useState<"yes" | "no" | null>(null);
+  const [keys] = useState(() => createOrderKeys());
   const pos = market.yourPosition;
   if (!pos) return null;
 
@@ -35,20 +37,21 @@ export default function PositionCard({
   const sellAll = async (side: "yes" | "no") => {
     if (inFlight.current) return;
     inFlight.current = true;
+    setSelling(side);
+    const body = { side, action: "sell", shares: pos[side].shares };
     try {
-      const res = await api.order(
-        market.slug,
-        { side, action: "sell", shares: pos[side].shares },
-        idempotencyKey(),
-      );
+      const res = await api.order(market.slug, body, keys.keyFor(body));
+      keys.settled();
       setBalanceCents(res.balanceCents);
       setToast(`Sold ${res.fill.shares} ${side.toUpperCase()} for $${(res.fill.amountCents / 100).toFixed(2)}`);
       qc.invalidateQueries({ queryKey: ["market", market.slug] });
       onDone();
     } catch (err) {
-      setToast(err instanceof Error ? err.message : "Request failed", true);
+      keys.settled(err);
+      setToast(orderErrorMessage(err), true);
     } finally {
       inFlight.current = false;
+      setSelling(null);
     }
   };
 
@@ -74,8 +77,13 @@ export default function PositionCard({
               </b>
             </div>
             {market.status === "open" && (
-              <button className="btn-mini" onClick={() => sellAll(side)}>
-                Sell all
+              <button
+                className="btn-mini"
+                onClick={() => sellAll(side)}
+                disabled={selling !== null}
+                aria-label={`Sell all ${side.toUpperCase()} shares`}
+              >
+                {selling === side ? "Selling…" : "Sell all"}
               </button>
             )}
           </div>

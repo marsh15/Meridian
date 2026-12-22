@@ -75,6 +75,7 @@ def market_view(m: Any, **extras: Any) -> dict:
         "volumeCents": int(m["seed_volume_cents"]) + int(m["trade_volume_cents"] or 0),
         "traders": int(m["seed_traders"]) + int(m["trade_traders"] or 0),
         "creatorName": m["creator_name"],
+        "creatorId": m["creator_id"],
         "autoCancelAt": _auto_cancel_at(m),
     }
     view.update(extras)

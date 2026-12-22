@@ -16,6 +16,9 @@ export default defineConfig({
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
     },
+    // `pnpm test:e2e:all`; needs `playwright install firefox webkit` once
+    { name: "firefox", use: { ...devices["Desktop Firefox"] } },
+    { name: "webkit", use: { ...devices["Desktop Safari"] } },
   ],
   use: {
     baseURL: "http://localhost:3001",

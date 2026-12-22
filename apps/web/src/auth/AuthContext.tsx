@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { api } from "@/lib/api";
+import { api, SESSION_EXPIRED_EVENT } from "@/lib/api";
 import type { User } from "@meridian/contracts";
 
 type AuthMode = "login" | "signup";
@@ -26,6 +26,8 @@ interface AuthValue {
   setBalanceCents: (balanceCents: number) => void;
   refreshUser: () => Promise<void>;
   modal: AuthMode | null;
+  /** why the sign-in dialog opened by itself, when it did */
+  authNotice: string;
   openAuth: (mode?: AuthMode) => void;
   closeAuth: () => void;
 }
@@ -36,6 +38,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [ready, setReady] = useState(false);
   const [modal, setModal] = useState<AuthMode | null>(null);
+  const [authNotice, setAuthNotice] = useState("");
   const qc = useQueryClient();
 
   /* Cached queries embed the viewer's identity (yourPosition, isCreator,
@@ -68,20 +71,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(next);
   }, [qc, refetchIdentityData]);
 
+  const known = useRef(false);
+  const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshRef = useRef<() => Promise<void>>(async () => {});
+
   const refreshUser = useCallback(async () => {
     const request = ++revision.current;
     try {
       const { user } = await api.me();
       if (request === revision.current) applyIdentity(user);
+      known.current = true;
     } catch {
-      // A temporary network failure doesn't mean the session expired.
+      // A temporary network failure doesn't mean the session expired. Until
+      // the first answer, though, a signed-in visitor looks signed out: ask
+      // again soon instead of waiting for the next minute's check.
+      if (!known.current) {
+        if (retry.current) clearTimeout(retry.current);
+        retry.current = setTimeout(() => void refreshRef.current(), 3_000);
+      }
     } finally {
       setReady(true);
     }
   }, [applyIdentity]);
 
   useEffect(() => {
+    refreshRef.current = refreshUser;
     void refreshUser();
+    /* a signed-in call came back 401: check, and ask for a new sign-in here
+       rather than leave a page whose every button fails */
+    const expired = async () => {
+      const wasSignedIn = identity.current !== null;
+      await refreshUser();
+      if (wasSignedIn && identity.current === null) {
+        setAuthNotice("Your session has ended. Sign in again to carry on.");
+        setModal("login");
+      }
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, expired);
     const sync = () => { if (!document.hidden) void refreshUser(); };
     const bus = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("meridian-auth");
     channel.current = bus;
@@ -90,6 +116,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const timer = window.setInterval(sync, 60_000);
     return () => {
       revision.current++;
+      if (retry.current) clearTimeout(retry.current);
+      window.removeEventListener(SESSION_EXPIRED_EVENT, expired);
       document.removeEventListener("visibilitychange", sync);
       window.clearInterval(timer);
       channel.current = null;
@@ -98,11 +126,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshUser]);
 
   const openAuth = useCallback((mode: AuthMode = "login") => setModal(mode), []);
-  const closeAuth = useCallback(() => setModal(null), []);
+  const closeAuth = useCallback(() => {
+    setModal(null);
+    setAuthNotice("");
+  }, []);
 
   const changeIdentity = useCallback((next: User | null) => {
     applyIdentity(next);
     setModal(null);
+    setAuthNotice("");
     channel.current?.postMessage("refresh");
   }, [applyIdentity]);
 
@@ -138,9 +170,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo(
     () => ({
       user, ready, login, signup, logout, resetAccount,
-      setBalanceCents, refreshUser, modal, openAuth, closeAuth,
+      setBalanceCents, refreshUser, modal, authNotice, openAuth, closeAuth,
     }),
-    [user, ready, login, signup, logout, resetAccount, setBalanceCents, refreshUser, modal, openAuth, closeAuth],
+    [user, ready, login, signup, logout, resetAccount, setBalanceCents, refreshUser, modal, authNotice, openAuth, closeAuth],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -32,20 +32,50 @@ export class ApiError extends Error {
   }
 }
 
+/* The request never got an answer: offline, or the server is unreachable. */
+export const isNetworkError = (err: unknown): boolean =>
+  err instanceof ApiError && err.status === 0;
+
+export const isNotFound = (err: unknown): boolean =>
+  err instanceof ApiError && err.status === 404;
+
+/* A signed-in call came back 401: the session ended server-side. AuthContext
+   listens, so every screen reacts the same way. */
+export const SESSION_EXPIRED_EVENT = "meridian:session-expired";
+
+function fallbackMessage(status: number): string {
+  if (status === 429) return "Too many requests. Wait a moment and try again.";
+  if (status >= 500) return "The exchange had a problem answering. Try again in a moment.";
+  return "That request didn't go through. Try again.";
+}
+
 async function req<T>(
   path: string,
   parse: (raw: unknown) => T,
   opts: RequestInit = {},
 ): Promise<T> {
   const { headers, ...rest } = opts;
-  const res = await fetch(path, {
-    credentials: "same-origin",
-    ...rest,
-    headers: { "Content-Type": "application/json", ...headers },
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      credentials: "same-origin",
+      ...rest,
+      headers: { "Content-Type": "application/json", ...headers },
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new ApiError(0, "Can't reach the exchange. Check your connection and try again.");
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new ApiError(res.status, (data as { error?: string }).error || "Request failed");
+    // a wrong password is not an expired session
+    if (res.status === 401 && !path.startsWith("/api/auth/") && typeof window !== "undefined") {
+      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+    }
+    throw new ApiError(
+      res.status,
+      (data as { error?: string }).error || fallbackMessage(res.status),
+    );
   }
   return parse(data);
 }

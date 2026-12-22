@@ -112,6 +112,14 @@ after the idempotency window.
 
 ## Rolling out migrations to production
 
+`m0015` corrects data, not structure. Until roadmap phase 10, selling part
+of a position reset the cost of the remaining shares to zero, which
+overstated P&L and would have made a cancelled market refund nothing. The
+migration replays each affected position's trades and stores the right cost.
+Apply it **before** the new release starts: the lifecycle sweep can cancel
+an overdue market within a minute, and refunds are paid from that number.
+Refunds already paid are not changed.
+
 Live is expected to be at `m0009`. Confirm with `check` first. The pending
 revisions differ in what they demand of the running code:
 

@@ -84,6 +84,7 @@ export function useMarketsStream(enabled = true) {
   }, [enabled, qc]);
 }
 
+/* connected right now? */
 export function useStreamLive(): boolean {
   const [live, setLive] = useState(true);
   useEffect(() => subscribeStream("/api/stream", () => {}, { onStatus: setLive }), []);

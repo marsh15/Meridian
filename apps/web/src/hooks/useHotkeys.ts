@@ -36,6 +36,16 @@ function comboFor(e: KeyboardEvent): string {
   return parts.join("+");
 }
 
+/* both dialog kinds: role="dialog" panels and the native <dialog> */
+export function isDialogOpen(): boolean {
+  return document.querySelector('[role="dialog"], dialog[open]') !== null;
+}
+
+/* Alt, or the modifier that isn't "mod" here: the browser's or OS's combo */
+function isForeignCombo(e: KeyboardEvent): boolean {
+  return e.altKey || (isMacPlatform() ? e.ctrlKey : e.metaKey);
+}
+
 export function useHotkeys(
   map: Record<string, (e: KeyboardEvent) => void>,
   enabled = true,
@@ -49,9 +59,11 @@ export function useHotkeys(
   useEffect(() => {
     if (!enabled) return;
     function onKey(e: KeyboardEvent) {
-      if (isTypingGuard(e)) return;
+      if (isTypingGuard(e) || isForeignCombo(e)) return;
       const handler = mapRef.current[comboFor(e)];
-      if (handler) {
+      /* an open dialog owns the keyboard: taking Escape here would stop a
+         native <dialog> from closing */
+      if (handler && !isDialogOpen()) {
         e.preventDefault();
         handler(e);
       }

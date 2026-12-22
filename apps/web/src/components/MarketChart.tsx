@@ -13,6 +13,7 @@ import {
   CrosshairMode,
   HistogramSeries,
   LineStyle,
+  TickMarkType,
   createChart,
   createSeriesMarkers,
   type AreaData,
@@ -48,6 +49,23 @@ interface MarketChartProps {
 function cssVar(name: string, fallback: string): string {
   const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   return v || fallback;
+}
+
+/* The library labels its axis in UTC; everything around it is local time. */
+function localTime(epoch: number, clock: boolean, kind?: TickMarkType): string {
+  const d = new Date(epoch * 1000);
+  if (clock) {
+    return d.toLocaleString("en-US", {
+      ...(kind === undefined ? { month: "short", day: "numeric" } : {}),
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  }
+  if (kind === TickMarkType.Year) return String(d.getFullYear());
+  return d.toLocaleDateString("en-US", {
+    month: "short",
+    ...(kind === TickMarkType.Month ? {} : { day: "numeric" }),
+  });
 }
 
 /* canvas gradients need rgba(); tokens for up/down/ink are hex */
@@ -106,14 +124,20 @@ export default function MarketChart({
         borderVisible: false,
         timeVisible: true,
         secondsVisible: false,
+        tickMarkFormatter: (t: Time, kind: TickMarkType) =>
+          localTime(t as number, kind >= TickMarkType.Time, kind),
         rightOffset: 3,
+        maxBarSpacing: 28, // a handful of candles must not balloon to fill the width
       },
       crosshair: {
         mode: CrosshairMode.Magnet,
         vertLine: { color: muted, style: LineStyle.SparseDotted, labelBackgroundColor: ink },
         horzLine: { color: muted, style: LineStyle.SparseDotted, labelBackgroundColor: ink },
       },
-      localization: { locale: "en-US" },
+      localization: {
+        locale: "en-US",
+        timeFormatter: (t: Time) => localTime(t as number, true),
+      },
     });
 
     /* YES price — full 0–100 domain, exactly like the old SVG's fixed y-scale */
@@ -198,6 +222,9 @@ export default function MarketChart({
       candles.map<HistogramData>((c) => ({ time: c.t as UTCTimestamp, value: c.v })),
     );
 
+    /* fill the width, however few candles the range has */
+    chartRef.current?.timeScale().fitContent();
+
     /* line colored by direction — same convention as every other figure */
     const first = candles[0]?.o;
     const last = candles[candles.length - 1]?.c;
@@ -266,9 +293,24 @@ export default function MarketChart({
     price.update({ time: last.t as UTCTimestamp, value: livePrice });
   }, [livePrice, candles]);
 
+  /* the canvas says nothing to a screen reader: put the shape into words */
+  const closes = candles.map((c) => c.c);
+  const summary = closes.length
+    ? `Yes price chart. Starts at ${Math.round(candles[0].o)}¢, now ${Math.round(
+        livePrice ?? closes[closes.length - 1],
+      )}¢, lowest ${Math.round(Math.min(...candles.map((c) => c.l)))}¢, highest ${Math.round(
+        Math.max(...candles.map((c) => c.h)),
+      )}¢.`
+    : `Yes price chart. ${emptyMessage ?? "No data."}`;
+
   return (
-    <div className="chart-lwc" ref={boxRef}>
-      {candles.length === 0 && emptyMessage && <div className="chart-empty">{emptyMessage}</div>}
-    </div>
+    <>
+      <p className="vh">{summary}</p>
+      <div className="chart-lwc" ref={boxRef}>
+        {candles.length === 0 && emptyMessage && (
+          <div className="chart-empty">{emptyMessage}</div>
+        )}
+      </div>
+    </>
   );
 }

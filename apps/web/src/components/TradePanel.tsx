@@ -1,11 +1,13 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import { fmtMoney } from "@/lib/format";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/auth/AuthContext";
 import { api } from "@/lib/api";
 import { sharesForDollars, sellCents } from "@/lib/amm";
-import { idempotencyKey } from "@/lib/safeUrl";
+import { createOrderKeys, orderErrorMessage } from "@/lib/orderKeys";
+import { usePref } from "@/lib/prefs";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import type { MarketDetail } from "@meridian/contracts";
 
@@ -28,36 +30,29 @@ export default function TradePanel({
   const [sellShares, setSellShares] = useState<number | "">(0);
   const [busy, setBusy] = useState(false);
   // synchronous guard — a double-click fires two handlers before the busy
-  // state re-renders, and each order gets one key so retries dedupe server-side
+  // state re-renders, and each order keeps one key so retries dedupe server-side
   const inFlight = useRef(false);
+  const [keys] = useState(() => createOrderKeys());
+  const [shortcuts] = usePref("shortcuts");
 
   const tradable = market.status === "open";
   const price = side === "yes" ? market.price : 100 - market.price;
   const owned = market.yourPosition?.[side]?.shares ?? 0;
 
   /* keyboard trading: B/S flips the action, Y/N the side, Esc resets amounts.
-     Checked at event time (not render time) so a dialog opened after render —
-     the command palette, auth modal — still swallows the keys. The typing
-     guard inside useHotkeys keeps text entry out of this. */
-  function unlessDialog(fn: () => void) {
-    return () => {
-      if (document.querySelector('[role="dialog"]')) return;
-      fn();
-    };
-  }
-
+     useHotkeys leaves form fields and open dialogs alone. */
   useHotkeys(
     {
-      b: unlessDialog(() => setAction("buy")),
-      s: unlessDialog(() => setAction("sell")),
-      y: unlessDialog(() => setSide("yes")),
-      n: unlessDialog(() => setSide("no")),
-      escape: unlessDialog(() => {
+      b: () => setAction("buy"),
+      s: () => setAction("sell"),
+      y: () => setSide("yes"),
+      n: () => setSide("no"),
+      escape: () => {
         setDollars(50);
         setSellShares(0);
-      }),
+      },
     },
-    tradable && !market.isCreator,
+    shortcuts && tradable && !market.isCreator,
   );
 
   const estimate = useMemo(() => {
@@ -80,18 +75,38 @@ export default function TradePanel({
     Number(dollars) >= 1 &&
     Number(dollars) <= (user?.balanceCents ?? 0) / 100;
   const sellOk = action === "sell" && estimate !== null && estimate.cents >= 1;
+  const holding = Number(owned.toFixed(2));
+  /* why the button is off, in words */
+  const problem = !tradable || !user
+    ? ""
+    : action === "buy"
+      ? dollars === "" || Number(dollars) < 1
+        ? "The smallest order is $1."
+        : !buyOk
+          ? `That's more than your balance of ${fmtMoney(user.balanceCents)}.`
+          : ""
+      : owned <= 0.004
+        ? `You don't hold any ${side.toUpperCase()} shares in this market.`
+        : Number(sellShares) > owned
+          ? `You only hold ${holding} ${side.toUpperCase()} shares.`
+          : !(Number(sellShares) > 0)
+            ? "Enter how many shares to sell."
+            : !sellOk
+              ? "Sell enough shares to receive at least 1¢."
+              : "";
   const canSubmit = tradable && !!user && (action === "buy" ? buyOk : sellOk);
 
   async function submit() {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
+    const body =
+      action === "buy"
+        ? { side, action, dollarsCents: Math.round(Number(dollars) * 100) }
+        : { side, action, shares: Number(sellShares) };
     try {
-      const body =
-        action === "buy"
-          ? { side, action, dollarsCents: Math.round(Number(dollars) * 100) }
-          : { side, action, shares: Number(sellShares) };
-      const res = await api.order(market.slug, body, idempotencyKey());
+      const res = await api.order(market.slug, body, keys.keyFor(body));
+      keys.settled();
       setBalanceCents(res.balanceCents);
       setToast(
         `${res.fill.action === "buy" ? "Bought" : "Sold"} ${res.fill.shares} ${side.toUpperCase()} @ ${res.fill.priceCents}¢`,
@@ -101,7 +116,8 @@ export default function TradePanel({
       qc.invalidateQueries({ queryKey: ["markets"] });
       onDone();
     } catch (err) {
-      setToast(err instanceof Error ? err.message : "Request failed", true);
+      keys.settled(err);
+      setToast(orderErrorMessage(err), true);
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -166,7 +182,7 @@ export default function TradePanel({
         <>
           <div className="amount-label">
             <span className="label">Amount</span>
-            {user && <span className="label">Balance ${(user.balanceCents / 100).toFixed(2)}</span>}
+            {user && <span className="label">Balance {fmtMoney(user.balanceCents)}</span>}
           </div>
           <div className="amount-box">
             <span>$</span>
@@ -176,7 +192,10 @@ export default function TradePanel({
               step="1"
               value={dollars}
               onChange={(e) => setDollars(e.target.value === "" ? "" : Number(e.target.value))}
+              inputMode="decimal"
               aria-label="Trade amount in dollars"
+              aria-describedby="trade-problem"
+              aria-invalid={!!problem}
               disabled={!tradable}
             />
           </div>
@@ -206,7 +225,7 @@ export default function TradePanel({
         <>
           <div className="amount-label">
             <span className="label">Shares to sell</span>
-            <span className="label">You own {Number(owned.toFixed(2))}</span>
+            <span className="label">You own {holding}</span>
           </div>
           <div className="amount-box">
             <input
@@ -215,7 +234,9 @@ export default function TradePanel({
               step="any"
               value={sellShares}
               onChange={(e) => setSellShares(e.target.value === "" ? "" : Number(e.target.value))}
+              inputMode="decimal"
               aria-label="Shares to sell"
+              aria-describedby="trade-problem"
               disabled={!tradable}
             />
             <span className="amount-side">{side.toUpperCase()}</span>
@@ -246,9 +267,9 @@ export default function TradePanel({
         </>
       )}
 
-      {action === "sell" && estimate && estimate.cents < 1 && (
-        <p className="form-error" role="alert">Sell enough shares to receive at least 1¢.</p>
-      )}
+      <p className="trade-problem" id="trade-problem" aria-live="polite">
+        {problem}
+      </p>
       <div className="summary">
         <div className="sum-row">
           <span>{action === "buy" ? "Est. shares" : "Shares"}</span>
@@ -275,7 +296,7 @@ export default function TradePanel({
               : "Market closed"}
         </button>
       ) : !user ? (
-        <button className="btn btn-primary btn-block" onClick={() => openAuth("signup")}>
+        <button className="btn btn-primary btn-block" onClick={() => openAuth("login")}>
           Sign in to trade
         </button>
       ) : (
@@ -291,12 +312,13 @@ export default function TradePanel({
       )}
 
       <p className="fineprint">
-        Instant fill at market price · live prices over SSE · play money · $1 per winning share at
-        resolution
-        <span className="trade-keys">
-          Keys: <kbd>B</kbd>/<kbd>S</kbd> buy·sell · <kbd>Y</kbd>/<kbd>N</kbd> side · <kbd>Esc</kbd>{" "}
-          reset
-        </span>
+        Instant fill at market price · play money · $1 per winning share at resolution
+        {shortcuts && (
+          <span className="trade-keys">
+            Keys: <kbd>B</kbd>/<kbd>S</kbd> buy·sell · <kbd>Y</kbd>/<kbd>N</kbd> side ·{" "}
+            <kbd>Esc</kbd> reset
+          </span>
+        )}
       </p>
     </div>
   );

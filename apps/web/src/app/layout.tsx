@@ -1,26 +1,31 @@
 import type { Metadata, Viewport } from "next";
 import "../styles/tokens.css";
 import "../styles/app.css";
+/* after app.css: these refine its classes, and at equal weight the last rule wins */
+import "../styles/charts.css";
+import "../styles/pages.css";
+import "../styles/palette.css";
+import "../styles/intel.css";
 import { Providers } from "../providers";
 import Header from "../components/Header";
 import TickerTape from "../components/TickerTape";
 import AuthModal from "../components/AuthModal";
 import CommandPalette from "../components/CommandPalette";
+import ConnectionStatus from "../components/ConnectionStatus";
+import ShortcutsToggle from "../components/ShortcutsToggle";
+import { pageMeta, siteUrl } from "../lib/siteMeta";
 
-export const metadata: Metadata = {
-  title: "Meridian — Trade on What Happens Next",
-  description:
-    "Meridian is a prediction market exchange. Create markets, trade Yes and No shares on politics, economics, crypto, sports and science.",
-  openGraph: {
-    title: "Meridian — Trade on What Happens Next",
-    description:
-      "Create markets, trade Yes and No shares on politics, economics, crypto, sports and science. Instant fills, prices set by the crowd.",
-    type: "website",
-  },
-  icons: {
-    icon: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232747C4'/%3E%3Cpath d='M8 16l8-8 8 8-8 8z' fill='%23FFFDF8'/%3E%3C/svg%3E",
-  },
-};
+const TITLE = "Meridian — Trade on What Happens Next";
+const DESCRIPTION =
+  "Create markets and trade Yes and No shares on politics, economics, crypto, sports and science with play money. Instant fills, prices set by the crowd.";
+
+export function generateMetadata(): Metadata {
+  return {
+    ...pageMeta(TITLE, DESCRIPTION),
+    metadataBase: siteUrl(),
+    title: { default: TITLE, template: "%s — Meridian" },
+  };
+}
 
 export const viewport: Viewport = {
   themeColor: "#f5f1e8",
@@ -52,9 +57,14 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body>
         <Providers>
+          <a className="skip-link" href="#content">
+            Skip to content
+          </a>
           <Header />
           <TickerTape />
-          {children}
+          <div id="content" tabIndex={-1}>
+            {children}
+          </div>
           <footer className="site-footer">
             <div className="wrap footer-inner">
               <Logo />
@@ -62,9 +72,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 <span>Prediction market demo — play money only</span>
                 <span className="sep">·</span>
                 <span>Not financial advice</span>
+                <ShortcutsToggle />
               </div>
             </div>
           </footer>
+          <ConnectionStatus />
           <AuthModal />
           <CommandPalette />
         </Providers>

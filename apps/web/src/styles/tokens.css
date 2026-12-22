@@ -11,11 +11,12 @@
   --ink-soft: #4c4438;
   --muted: #6f6553; /* AA contrast on --bg for 11px uppercase labels */
   --accent: #2747c4;
-  --accent-2: #8a6d1d;
+  --accent-2: #755b14; /* AA on --surface-2 too */
   --accent-ink: #ffffff;
   --accent-soft: rgba(39, 71, 196, 0.09);
   --border: #e2dbc8;
   --border-strong: #c9bfa4;
+  --border-input: #8f8466; /* 3:1 on every surface: the edge is what shows a field */
   --up: #0d7a48;
   --down: #bd3524;
   --up-soft: rgba(13, 122, 72, 0.1);
@@ -53,8 +54,17 @@
   box-sizing: border-box;
 }
 
+/* focused elements and #anchors land below the sticky header */
+html {
+  scroll-padding-top: calc(var(--header-h) + 16px);
+}
+
 body {
   margin: 0;
+  /* footer at the bottom of short pages */
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-body);

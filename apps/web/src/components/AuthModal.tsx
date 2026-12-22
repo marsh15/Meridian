@@ -24,10 +24,11 @@ export default function AuthModal() {
 }
 
 function AuthModalBody({ mode }: { mode: "login" | "signup" }) {
-  const { closeAuth, openAuth, login, signup } = useAuth();
+  const { closeAuth, openAuth, login, signup, authNotice } = useAuth();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const { closing, close, dialogRef } = useModalLifecycle(closeAuth);
+  const [reveal, setReveal] = useState(false);
+  const { closing, close, dialogRef, overlayProps } = useModalLifecycle(closeAuth);
 
   const isSignup = mode === "signup";
 
@@ -54,16 +55,15 @@ function AuthModalBody({ mode }: { mode: "login" | "signup" }) {
         await login({ email: form.get("email"), password: form.get("password") });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Request failed");
+      setError(err instanceof Error ? err.message : "Something went wrong. Try again.");
       setBusy(false);
     }
   }
 
   return (
-    <div className={`modal-overlay ${closing ? "closing" : ""}`} onClick={close}>
+    <div className={`modal-overlay ${closing ? "closing" : ""}`} {...overlayProps}>
       <div
         className="modal card"
-        onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-label={isSignup ? "Create an account" : "Sign in"}
@@ -79,10 +79,16 @@ function AuthModalBody({ mode }: { mode: "login" | "signup" }) {
           aria-label="Authentication mode"
         >
           <span className="seg-thumb" aria-hidden="true" />
-          <button className={!isSignup ? "active" : ""} onClick={() => openAuth("login")}>
+          <button
+            className={!isSignup ? "active" : ""}
+            aria-pressed={!isSignup}
+            onClick={() => openAuth("login")}>
             Sign in
           </button>
-          <button className={isSignup ? "active" : ""} onClick={() => openAuth("signup")}>
+          <button
+            className={isSignup ? "active" : ""}
+            aria-pressed={isSignup}
+            onClick={() => openAuth("signup")}>
             Create account
           </button>
         </div>
@@ -95,6 +101,8 @@ function AuthModalBody({ mode }: { mode: "login" | "signup" }) {
             ? "Create an account — every trader starts with $1,000 in virtual funds."
             : "Sign in to trade, create markets, and track your positions."}
         </p>
+
+        {authNotice && <p className="form-notice">{authNotice}</p>}
 
         <form onSubmit={submit} className="form">
           {isSignup && (
@@ -116,23 +124,33 @@ function AuthModalBody({ mode }: { mode: "login" | "signup" }) {
               type="email"
               placeholder="you@example.com"
               autoComplete="email"
+              maxLength={254}
               required
               autoFocus={!isSignup}
             />
           </label>
-          <label className="field">
-            <span>Password</span>
+          <div className="field">
+            <label htmlFor="auth-password">Password</label>
             <input
+              id="auth-password"
               name="password"
-              type="password"
-              placeholder="At least 6 characters"
+              type={reveal ? "text" : "password"}
+              placeholder={isSignup ? "At least 6 characters" : undefined}
               autoComplete={isSignup ? "new-password" : "current-password"}
               required
-              minLength={6}
+              minLength={isSignup ? 6 : undefined}
+              maxLength={128}
             />
-          </label>
+            <button
+              type="button"
+              className="field-toggle"
+              onClick={() => setReveal((v) => !v)}
+            >
+              {reveal ? "Hide password" : "Show password"}
+            </button>
+          </div>
 
-          {error && <div className="form-error">{error}</div>}
+          {error && <div className="form-error" role="alert">{error}</div>}
 
           <button className="btn btn-primary btn-block" disabled={busy}>
             {busy
