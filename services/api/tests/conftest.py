@@ -55,7 +55,7 @@ async def _empty_tables(conn) -> None:
     tables hold a handful of rows, and TRUNCATE rewrites every table and
     index file (0.7 s against 0.05 s, once per test). Children go first."""
     for table in (
-        "intel_usage", "intel_artifacts",
+        "intel_usage", "intel_artifacts", "market_reports", "app_errors",
         "sessions", "positions", "trades", "price_history", "outbox_events",
         "idempotency_keys", "candles_1m", "market_stats", "trade_facts",
         "processed_events", "ledger_entries", "ledger_accounts", "markets", "users",

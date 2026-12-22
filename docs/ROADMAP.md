@@ -106,16 +106,14 @@ system intact; that boundary held.
 
 ## Left before v1.0
 
-- [ ] CI: first green run of the browser-test and image-smoke jobs (both are
-      new; the image has not been built since the phase 10 build settings).
+- [x] CI: browser tests, image build and image smoke test pass on GitHub.
 - [ ] CI: require those checks before anything reaches `main`.
 - [ ] Release: back up the live database, then apply the pending migrations
       in the order [database-operations.md](database-operations.md) gives.
 - [ ] Release: walk through signup, a two-user trade and a settlement live,
-      then check `/api/ledger/reconcile`.
-- [ ] Operations: uptime check on `/api/health`, error tracking, and an alert
-      when reconciliation or a lifecycle sweep fails.
-- [ ] Operations: rehearse one restore from backup.
-- [ ] Public pages: how pricing works, play-money notice, privacy, contact.
-- [ ] Moderation: a way to report or hide a market anyone can create.
+      then check `/api/status`.
+- [x] Operations: uptime, error and settlement alerts ([deploy.md](deploy.md#monitoring)).
+- [ ] Operations: rehearse one restore from a live backup.
+- [x] Public pages: how it works, privacy, contact.
+- [x] Moderation: report, hide and dismiss ([market-lifecycle.md](market-lifecycle.md)).
 - [ ] Presentation: new screenshots and demo video, release notes, tag.

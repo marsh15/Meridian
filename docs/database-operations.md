@@ -126,6 +126,9 @@ tables. If a stored row already breaks a rule, the migration stops and names
 the constraint; fix that row and run it again. Older code runs
 unchanged against it. Apply it after `m0015`, which repairs costs.
 
+`m0017` adds reports, hidden markets and the error log. Older code ignores
+it, but the new release can't list markets without it.
+
 Live is expected to be at `m0009`. Confirm with `check` first. The pending
 revisions differ in what they demand of the running code:
 
@@ -134,6 +137,7 @@ revisions differ in what they demand of the running code:
 | `m0010` | unique `lower(display_name)`; renames clashes to `name 2`, `name 3`… (oldest account keeps its name) | yes: that code already expects it |
 | `m0011` | renames `sessions.token` → `token_hash` and hashes existing tokens in place, so current cookies stay valid | **no**: old code reads `token`, new code reads `token_hash` |
 | `m0012` | retention indexes only | yes |
+| `m0013`–`m0017` | read indexes, AI usage, cost repair, state checks, moderation | yes |
 
 Order:
 
@@ -151,15 +155,17 @@ Order:
    ```
    `profiles` fetches every leaderboard trader's public profile (read-only
    HTTP) and fails if any does not resolve.
-4. **Release, then `m0011` + `m0012` immediately.** Push the release and watch
-   the Render deploy. The moment it is live, run
-   `(cd services/api && uv run alembic upgrade head)`. Between those two moments
-   signed-in requests fail (the new code looks for `token_hash`); anonymous
-   pages keep working. Keep that gap to the seconds it takes to run the
-   command. Migrating first instead would break sign-in for the whole build.
-   This short gap is the accepted cost of not splitting `m0011` into an
-   expand/contract pair.
-5. **Verify:** `check` (revision `m0012`, nothing pending or missing, ledger
+4. **Release, and migrate when its build finishes.** Merge, and watch the
+   Render deploy. The build takes minutes and the old release keeps serving.
+   The moment the build is done and the deploy starts, run
+   `(cd services/api && uv run alembic upgrade head)`. It takes seconds; the
+   new container takes longer than that to start, so it finds the new schema
+   and `m0015` is in place before its first lifecycle sweep. Until the old
+   container is replaced, signed-in requests to it fail (it looks for
+   `sessions.token`) and anonymous pages keep working. Migrating before the
+   build would stretch that gap to the whole build; migrating after the
+   release is live would break every market page.
+5. **Verify:** `check` (revision is head, nothing pending or missing, ledger
    balanced), `profiles`, then by hand: an existing session is still signed in,
    sign-out works, a new sign-in works, a trade settles.
 

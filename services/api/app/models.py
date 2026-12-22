@@ -62,6 +62,7 @@ class Market(Base):
     seed_volume_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     seed_traders: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     event_seq: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

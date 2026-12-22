@@ -15,10 +15,10 @@ import string
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from time import perf_counter
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,7 +29,7 @@ from app.config import CATEGORIES, settings
 from app.db import get_session
 from app.deps import current_user, require_user
 from app.events import record_event
-from app.ratelimit import aggregate_limit, create_market_limit, order_limit
+from app.ratelimit import aggregate_limit, create_market_limit, order_limit, report_limit
 from app.redis import (
     MARKETS_CACHE_KEY,
     cache_get_json,
@@ -54,8 +54,10 @@ def market_slug(question: str) -> str:
 
 
 async def load_market(session: AsyncSession, where: str, params: dict) -> Any | None:
+    """One market, or None. A hidden market (app.admin hide) doesn't exist for
+    any route: it has already paid out or refunded everyone."""
     row = (await session.execute(select_market(where), params)).first()
-    return row._mapping if row else None
+    return row._mapping if row and row.hidden_at is None else None
 
 
 # ------------------------- keyset pagination pages --------------------------
@@ -170,7 +172,7 @@ async def list_markets(
     if hot and (cached := await cache_get_json(MARKETS_CACHE_KEY)) is not None:
         return cached
 
-    where: list[str] = []
+    where = ["m.hidden_at IS NULL"]
     params: dict[str, Any] = {"lim": limit + 1}
     if cursor:
         where.append("(m.created_at, m.id) < "
@@ -184,7 +186,7 @@ async def list_markets(
         where.append(
             f"strpos(lower(m.question || ' ' || m.ticker || ' ' || m.category), :q{i}) > 0")
         params[f"q{i}"] = token
-    clause = f" WHERE {' AND '.join(where)}" if where else ""
+    clause = f" WHERE {' AND '.join(where)}"
     rows = (await session.execute(
         select_market(clause + " ORDER BY m.created_at DESC, m.id DESC LIMIT :lim"), params
     )).mappings().all()
@@ -245,6 +247,7 @@ async def _load_categories(session: AsyncSession) -> dict:
                                ORDER BY m.seed_volume_cents + COALESCE(a.cents, 0) DESC, m.id DESC
                            ) AS rank
                     FROM markets m LEFT JOIN activity a ON a.market_id = m.id
+                    WHERE m.hidden_at IS NULL
                 )
                 SELECT category, COUNT(*) AS count, SUM(cents) AS cents, SUM(traders) AS traders,
                        array_agg(id ORDER BY rank) FILTER (WHERE rank <= :top) AS top_ids
@@ -1029,6 +1032,32 @@ async def cancel_market_route(
         if err.reason == "not_found":
             raise HTTPException(404, "Market not found.") from err
         raise HTTPException(400, "Market is already resolved.") from err
+
+
+class ReportBody(BaseModel):
+    reason: Literal["offensive", "personal", "unclear", "spam", "other"]
+    details: str = Field("", max_length=500)
+
+
+@router.post("/markets/{slug}/report")
+async def report_market(
+    slug: str,
+    body: ReportBody,
+    user: dict = Depends(report_limit),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Ask an operator to look at a market (docs/market-lifecycle.md). One
+    report per person and market: a second one changes nothing."""
+    async with session.begin():
+        m = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
+        if m is None:
+            raise HTTPException(404, "Market not found.")
+        await session.execute(
+            text("INSERT INTO market_reports (market_id, user_id, reason, details) "
+                 "VALUES (:m, :u, :r, :d) ON CONFLICT (market_id, user_id) DO NOTHING"),
+            {"m": m["id"], "u": user["id"], "r": body.reason, "d": body.details.strip()},
+        )
+    return {"ok": True}
 
 
 @router.get("/health")

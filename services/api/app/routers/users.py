@@ -131,7 +131,7 @@ async def _profile(session: AsyncSession, u) -> dict:
                 SELECT t.side, t.action, t.shares, t.price_cents, t.amount_cents,
                        t.created_at, m.slug, m.question, m.ticker
                 FROM trades t JOIN markets m ON m.id = t.market_id
-                WHERE t.user_id = :u
+                WHERE t.user_id = :u AND m.hidden_at IS NULL
                 ORDER BY t.created_at DESC, t.id DESC LIMIT 20
             """),
             {"u": u["id"]},

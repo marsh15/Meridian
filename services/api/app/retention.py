@@ -5,7 +5,8 @@
   INTEL_CACHE_HOURS are ever read; never purged inside that window.
 - intel_usage: 2 days. Limits look back one day at most.
 - idempotency_keys: IDEMPOTENCY_RETENTION_HOURS (168, minimum 24). The web
-  client makes a fresh key per order click, so retries land within seconds.
+  client reuses an unanswered order's key for ten minutes at most.
+- app_errors: 30 days.
 - outbox_events: app/outbox_cleanup.py (published rows; lifecycle events kept).
 
 Business records (users, markets, trades, ledger, price history) are never
@@ -76,6 +77,12 @@ async def purge_intel_usage(max_batches: int = 50) -> int:
     )
 
 
+async def purge_app_errors(max_batches: int = 50) -> int:
+    return await _purge_batches(
+        "app_errors", "id", "created_at < now() - interval '30 days'", {}, max_batches
+    )
+
+
 def idempotency_retention() -> timedelta:
     return timedelta(hours=max(MIN_IDEMPOTENCY_HOURS, settings.idempotency_retention_hours))
 
@@ -97,6 +104,7 @@ async def run_once() -> dict[str, int]:
         "intel_artifacts": purge_intel_artifacts,
         "intel_usage": purge_intel_usage,
         "idempotency_keys": purge_idempotency_keys,
+        "app_errors": purge_app_errors,
     }
     if settings.outbox_cleanup_enabled:
         jobs["outbox_events"] = purge_outbox

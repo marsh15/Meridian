@@ -95,6 +95,7 @@ class Settings(BaseSettings):
     auth_requests_per_minute: int = 10
     orders_per_minute: int = 30
     market_creates_per_hour: int = 10
+    market_reports_per_hour: int = 10
     # account resets sell back positions and mint the difference — keep the
     # endpoint from being hammered
     account_resets_per_hour: int = 5

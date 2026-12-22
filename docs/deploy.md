@@ -115,14 +115,25 @@ health and streaming checks. Migration `m0009` appends balanced system
 subsidies for historically settled markets with escrow deficits. Those
 journal entries are retained on an application rollback.
 
-## Uptime monitor (optional)
+## Monitoring
 
-Nothing in the repo pings the service, so on the free plan it sleeps after
-~15 min idle. To keep it warm and get outage alerts, add an external
-monitor, for example [UptimeRobot](https://uptimerobot.com) (free): an HTTP(s)
-monitor on `https://<app>.onrender.com/api/health` every 5 minutes.
-`/api/health` goes through the Next rewrite to the API and checks the
-database, so it fails when either half or the database is down.
+[`monitor.yml`](../.github/workflows/monitor.yml) checks the live site from
+GitHub every half hour, and GitHub emails the repository owner when a run
+fails. It needs no account or secret.
+
+| check | fails when |
+|---|---|
+| `/api/health` | the site, the API or the database doesn't answer |
+| `/api/status` → `ledger` | a transaction doesn't balance, or a balance differs from the ledger |
+| `/api/status` → `marketClosing` | a market is 15 minutes late to close or to be refunded |
+| `/api/status` → `errors` | the API crashed on a request in the last hour |
+| reports (daily) | a reported market is waiting for a decision |
+
+`/api/status` answers 503 when a check fails, so any other uptime monitor can
+watch it too. `python -m app.admin errors` lists what crashed; the traceback
+is in the Render log. Errors inside the visitor's browser are not collected.
+GitHub can start runs late, and it pauses schedules after 60 days without a
+commit. Between runs the free host still goes to sleep.
 
 ## Verify the image locally (any Docker host, macOS or Linux)
 

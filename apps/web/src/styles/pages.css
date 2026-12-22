@@ -606,6 +606,46 @@
   margin-bottom: 44px;
 }
 
+/* ---------- reading pages (how it works, privacy, contact) ---------- */
+.prose > :not(.page-title) {
+  max-width: 42em;
+}
+.prose h2 {
+  margin: 36px 0 8px;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.prose p,
+.prose li {
+  color: var(--ink-soft);
+  font-size: 15.5px;
+  line-height: 1.65;
+  text-wrap: pretty;
+}
+.prose p {
+  margin: 0 0 14px;
+}
+.prose .page-sub {
+  margin: 12px 0 0;
+}
+.prose ul {
+  margin: 0 0 14px;
+  padding-left: 20px;
+}
+.prose li + li {
+  margin-top: 8px;
+}
+.prose b {
+  color: var(--ink);
+}
+.prose a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 /* ---------- reduced motion ---------- */
 @media (prefers-reduced-motion: reduce) {
   .tick-flash.up,

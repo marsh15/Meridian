@@ -10,12 +10,13 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError
 
 from app.config import settings
+from app.error_log import record_error
 from app.fanout import tick_hub
 from app.http_security import DEFAULTS, SecurityHeadersMiddleware
 from app.market_lifecycle import lifecycle_loop
 from app.redis import close_redis
 from app.retention import retention_loop
-from app.routers import auth, intel, ledger, markets, stream, users
+from app.routers import auth, intel, ledger, markets, status, stream, users
 from app.telemetry import setup_telemetry
 
 
@@ -79,6 +80,7 @@ app.include_router(stream.router)
 app.include_router(ledger.router)
 app.include_router(users.router)
 app.include_router(intel.router)
+app.include_router(status.router)
 
 
 @app.exception_handler(HTTPException)
@@ -94,6 +96,7 @@ async def server_error(request: Request, exc: Exception) -> JSONResponse:
     # Runs in Starlette's outermost error middleware: tracebacks, SQL and
     # driver messages go to the log only, never to the client.
     log.error("unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
+    await record_error(request, exc)
     return JSONResponse(
         status_code=500, content={"error": "Internal server error."}, headers=dict(DEFAULTS)
     )

@@ -55,6 +55,7 @@ REQUIRED_INDEXES = {
               "ix_price_history_market_feed", "ix_markets_created",
               "ix_outbox_events_lifecycle", "ix_ledger_entries_minted"],
     "m0014": ["ix_intel_usage_created_at", "ix_intel_usage_user"],
+    "m0017": ["ix_market_reports_open", "ix_app_errors_created_at"],
 }
 # Session rows are bearer credentials (hashed since m0011) and disposable:
 # their data is never written into a backup. A restore signs everyone out.

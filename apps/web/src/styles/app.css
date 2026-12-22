@@ -1860,6 +1860,14 @@ button {
 .footer-inner .sep {
   opacity: 0.5;
 }
+.footer-note a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  color: var(--ink-soft);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .footer-logo {
   display: flex;
   align-items: center;

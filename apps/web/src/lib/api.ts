@@ -181,6 +181,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ outcome }),
     }),
+  reportMarket: (slug: string, body: object) =>
+    req(`/api/markets/${slug}/report`, () => ({ ok: true }), {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   cancel: (slug: string): Promise<ResolveResponse> =>
     req(`/api/markets/${slug}/cancel`, (raw) => ResolveResponseSchema.parse(raw), {
       method: "POST",

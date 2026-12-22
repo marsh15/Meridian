@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import Link from "next/link";
 import "../styles/tokens.css";
 import "../styles/app.css";
 /* after app.css: these refine its classes, and at equal weight the last rule wins */
@@ -72,6 +73,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 <span>Prediction market demo — play money only</span>
                 <span className="sep">·</span>
                 <span>Not financial advice</span>
+                <Link href="/how-it-works">How it works</Link>
+                <Link href="/privacy">Privacy</Link>
+                <Link href="/contact">Contact</Link>
                 <ShortcutsToggle />
               </div>
             </div>

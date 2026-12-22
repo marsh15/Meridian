@@ -246,6 +246,33 @@ async def cancel_market(market_id: int, reason: str) -> dict[str, Any]:
     return {"market": market_view(fresh)}
 
 
+async def hide_market(market_id: int) -> None:
+    """Take a market off every public page, for content that shouldn't be
+    there. Anyone still holding it is refunded first, so no shares vanish
+    with it, and its reports are closed. Idempotent."""
+    try:
+        await cancel_market(market_id, "operator")
+    except LifecycleError as err:
+        if err.reason != "already_resolved":  # paid out: nothing left to refund
+            raise
+    async with SessionFactory() as session, session.begin():
+        await session.execute(
+            text("UPDATE markets SET hidden_at = COALESCE(hidden_at, now()) WHERE id = :id"),
+            {"id": market_id},
+        )
+        await close_reports(session, market_id)
+    await invalidate_markets_cache()
+
+
+async def close_reports(session: AsyncSession, market_id: int) -> int:
+    done = await session.execute(
+        text("UPDATE market_reports SET closed_at = now() "
+             "WHERE market_id = :id AND closed_at IS NULL"),
+        {"id": market_id},
+    )
+    return done.rowcount or 0
+
+
 async def sweep_once(now: datetime | None = None) -> dict[str, int]:
     """One lifecycle pass. Inline mode has no workflow timer, so due markets
     are closed here (recording MarketClosed for SSE and chart markers).

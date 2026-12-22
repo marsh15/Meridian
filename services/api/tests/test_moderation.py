@@ -1,0 +1,165 @@
+"""Reports, hidden markets, the error log and /api/status."""
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+
+from app import admin
+from app.db import engine
+from app.main import app
+from app.routers.markets import reset_categories_memo
+from app.routers.status import reset_status_memo
+from tests.test_market_cancel import (
+    _assert_books_balanced,
+    _balance,
+    _create_market,
+    _scalar,
+    _set_close,
+)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_memos():
+    reset_status_memo()
+    reset_categories_memo()
+    yield
+    reset_status_memo()
+    reset_categories_memo()
+
+
+@pytest.fixture
+def run_admin(monkeypatch):
+    """The commands, without the engine shutdown that ends a real run."""
+    class Engine:
+        async def dispose(self):
+            pass
+    monkeypatch.setattr(admin, "engine", Engine())
+    return lambda *argv: admin._main(list(argv))
+
+
+async def _report(client, slug, **body):
+    return await client.post(f"/api/markets/{slug}/report", json={"reason": "spam", **body})
+
+
+async def test_report_needs_an_account_and_a_known_reason(client, alice, user_client):
+    slug = (await _create_market())["slug"]
+    ca = await user_client("alice@test.io")
+    client.cookies.clear()
+    assert (await _report(client, slug)).status_code == 401
+    assert (await _report(ca, slug, reason="boring")).status_code == 400
+    assert (await _report(ca, slug, details="x" * 501)).status_code == 400
+    assert (await _report(ca, "no-such-market")).status_code == 404
+    assert await _scalar("SELECT COUNT(*) FROM market_reports") == 0
+
+
+async def test_reports_count_once_per_person_and_can_be_dismissed(
+        alice, user_client, run_admin, capsys, client):
+    slug = (await _create_market())["slug"]
+    ca = await user_client("alice@test.io")
+    for _ in range(2):
+        assert (await _report(ca, slug, details="\x1b[2Jlook")).json() == {"ok": True}
+    assert (await client.get("/api/status")).json()["reportedMarkets"] == 1
+
+    assert await run_admin("reports") == 0
+    shown = capsys.readouterr().out
+    assert slug in shown and "\x1b" not in shown
+    await run_admin("dismiss", slug)
+    assert "dismissed 1 report(s)" in capsys.readouterr().out
+    await run_admin("reports")
+    assert "no open reports" in capsys.readouterr().out
+    assert (await client.get(f"/api/markets/{slug}")).status_code == 200
+
+
+async def test_hiding_refunds_holders_and_leaves_every_page(
+        client, alice, user_client, run_admin):
+    m = await _create_market()
+    slug = m["slug"]
+    ca = await user_client("alice@test.io")
+    before = await _balance(ca)
+    r = await ca.post(f"/api/markets/{slug}/orders",
+                      json={"side": "yes", "action": "buy", "dollarsCents": 5000})
+    assert r.status_code == 200, r.text
+    await _report(ca, slug)
+
+    for _ in range(2):  # safe to repeat
+        assert await run_admin("hide", slug) == 0
+    reset_categories_memo()
+
+    assert await _balance(ca) == before
+    await _assert_books_balanced(ca)
+    assert (await client.get(f"/api/markets/{slug}")).status_code == 404
+    assert (await _report(ca, slug)).status_code == 404
+    assert (await client.get("/api/markets")).json()["markets"] == []
+    assert (await client.get("/api/markets", params={"q": "cancellation"})).json()["markets"] == []
+    assert (await client.get("/api/categories")).json()["categories"] == []
+    uid = await _scalar("SELECT id FROM users WHERE email = 'alice@test.io'")
+    assert (await client.get(f"/api/users/id/{uid}")).json()["recentTrades"] == []
+    assert (await client.get("/api/status")).json()["reportedMarkets"] == 0
+
+
+async def test_a_live_market_cannot_be_hidden_directly():
+    slug = (await _create_market())["slug"]
+    with pytest.raises(IntegrityError):
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE markets SET hidden_at = now() WHERE slug = :s"), {"s": slug})
+
+
+async def test_status_names_what_is_failing(client, alice):
+    from datetime import timedelta
+
+    ok = await client.get("/api/status")
+    assert ok.status_code == 200 and ok.json()["ok"] is True
+
+    slug = (await _create_market())["slug"]
+    await _set_close(slug, timedelta(hours=-1))  # nothing swept it
+    async with engine.begin() as conn:
+        await conn.execute(text(
+            "UPDATE users SET balance_cents = balance_cents + 1 WHERE email = 'alice@test.io'"))
+    assert (await client.get("/api/status")).status_code == 200  # shared for a minute
+    reset_status_memo()
+    bad = await client.get("/api/status")
+    assert bad.status_code == 503
+    assert bad.json()["checks"] == {
+        "ledger": "failing", "marketClosing": "failing", "errors": "ok"}
+
+
+async def test_unhandled_errors_are_recorded_without_request_data(
+        client, monkeypatch, run_admin, capsys):
+    from httpx import ASGITransport, AsyncClient
+
+    from app.routers import markets
+
+    async def boom(*_a, **_k):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(markets, "load_market", boom)
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/api/markets/private-slug?token=abc")
+    assert r.status_code == 500 and "secret" not in r.text
+    await run_admin("errors")
+    shown = capsys.readouterr().out
+    assert "GET /api/markets/{slug}\tRuntimeError" in shown
+    assert "private-slug" not in shown and "secret" not in shown
+    assert (await client.get("/api/status")).json()["checks"]["errors"] == "failing"
+
+
+async def test_forget_removes_the_person_and_keeps_the_books(
+        client, alice, user_client, run_admin):
+    slug = (await _create_market())["slug"]
+    ca = await user_client("alice@test.io")
+    r = await ca.post(f"/api/markets/{slug}/orders",
+                      json={"side": "yes", "action": "buy", "dollarsCents": 5000})
+    assert r.status_code == 200, r.text
+    assert await run_admin("forget", str(alice["id"])) == 0
+
+    assert (await ca.get("/api/auth/me")).json()["user"] is None
+    login = await client.post("/api/auth/login",
+                              json={"email": "alice@test.io", "password": "secret1"})
+    assert login.status_code == 401
+    trades = (await client.get(f"/api/markets/{slug}/trades")).json()["trades"]
+    assert trades[0]["trader"] == f"Deleted trader {alice['id']}"
+    assert await _scalar(
+        "SELECT COUNT(*) FROM outbox_events WHERE payload::text LIKE '%Alice%'") == 0
+    assert (await client.get("/api/status")).json()["checks"]["ledger"] == "ok"

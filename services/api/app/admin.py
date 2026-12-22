@@ -7,6 +7,11 @@ as the API, so state, ledger postings and events are identical:
     python -m app.admin list-due
     python -m app.admin resolve <slug> yes|no
     python -m app.admin cancel <slug>
+    python -m app.admin reports
+    python -m app.admin hide <slug>
+    python -m app.admin dismiss <slug>
+    python -m app.admin errors
+    python -m app.admin forget <user id>
     python -m app.admin outbox
     python -m app.admin intel-check
 
@@ -25,7 +30,13 @@ from app.config import settings
 from app.db import SessionFactory, engine
 from app.intel.provider import LLMError, chat_json
 from app.intel.retrieval import news_search, wiki_background
-from app.market_lifecycle import LifecycleError, cancel_market, settle_market
+from app.market_lifecycle import (
+    LifecycleError,
+    cancel_market,
+    close_reports,
+    hide_market,
+    settle_market,
+)
 from app.outbox_cleanup import outbox_health
 
 
@@ -60,6 +71,67 @@ async def _list_due() -> None:
         print(f"{r['slug']}\tclosed {r['closes_at']:%Y-%m-%d}\tcreator {who}\t{when}")
 
 
+async def _reports() -> None:
+    async with SessionFactory() as session:
+        rows = (await session.execute(
+            text("SELECT m.slug, m.question, r.reason, r.details, r.created_at "
+                 "FROM market_reports r JOIN markets m ON m.id = r.market_id "
+                 "WHERE r.closed_at IS NULL ORDER BY m.id, r.created_at")
+        )).mappings().all()
+    if not rows:
+        print("no open reports")
+    for r in rows:
+        # repr: a reader wrote this text, and a terminal obeys control codes
+        print(f"{r['slug']}\t{r['created_at']:%Y-%m-%d}\t{r['reason']}\t"
+              f"{r['question']!r}\t{r['details']!r}")
+
+
+async def _dismiss(slug: str) -> None:
+    market_id = await _market_id(slug)
+    async with SessionFactory() as session, session.begin():
+        print(f"dismissed {await close_reports(session, market_id)} report(s) on {slug}")
+
+
+async def _forget(user_id: int) -> None:
+    """Remove who an account belongs to and close it. The trades stay, under
+    a neutral name: other people's results depend on them."""
+    name = f"Deleted trader {user_id}"
+    async with SessionFactory() as session, session.begin():
+        old = (await session.execute(
+            text("SELECT display_name FROM users WHERE id = :id AND NOT is_house FOR UPDATE"),
+            {"id": user_id},
+        )).scalar_one_or_none()
+        if old is None:
+            raise SystemExit(f"no trader with id {user_id}")
+        for sql in (
+            "UPDATE users SET email = 'deleted-' || id || '@invalid', display_name = :name, "
+            "password_hash = 'deleted' WHERE id = :id",
+            "DELETE FROM sessions WHERE user_id = :id",
+            "DELETE FROM idempotency_keys WHERE user_id = :id",
+            "UPDATE market_reports SET details = '' WHERE user_id = :id",
+            "UPDATE trade_facts SET trader = :name WHERE trader = :old",
+            "UPDATE outbox_events SET payload = "
+            "jsonb_set(payload, '{trader}', to_jsonb(CAST(:name AS text))) "
+            "WHERE payload->>'trader' = :old",
+        ):
+            params = {"id": user_id, "name": name, "old": old}
+            await session.execute(
+                text(sql), {k: v for k, v in params.items() if f":{k}" in sql})
+    print(f"removed the identity of trader {user_id}")
+
+
+async def _errors() -> None:
+    async with SessionFactory() as session:
+        rows = (await session.execute(
+            text("SELECT route, error, COUNT(*) AS n, MAX(created_at) AS last "
+                 "FROM app_errors GROUP BY route, error ORDER BY last DESC LIMIT 50")
+        )).mappings().all()
+    if not rows:
+        print("no unhandled errors in the last 30 days")
+    for r in rows:
+        print(f"{r['last']:%Y-%m-%d %H:%M} UTC\t{r['n']}x\t{r['route']}\t{r['error']}")
+
+
 async def _intel_check() -> int:
     """Each provider once, for real. Costs one very short model call."""
     ok = True
@@ -91,6 +163,14 @@ async def _main(argv: list[str]) -> int:
     res.add_argument("outcome", choices=["yes", "no"])
     can = sub.add_parser("cancel", help="void a market and refund cost basis")
     can.add_argument("slug")
+    sub.add_parser("reports", help="markets readers have reported")
+    hide = sub.add_parser("hide", help="refund a market and take it off every page")
+    hide.add_argument("slug")
+    dis = sub.add_parser("dismiss", help="close a market's reports and keep it")
+    dis.add_argument("slug")
+    forget = sub.add_parser("forget", help="remove an account's email, name and sign-in")
+    forget.add_argument("user_id", type=int)
+    sub.add_parser("errors", help="unhandled errors of the last 30 days")
     sub.add_parser("outbox", help="size of the event outbox and the database")
     sub.add_parser("intel-check", help="reach the news, Wikipedia and model providers")
     args = parser.parse_args(argv)
@@ -101,6 +181,17 @@ async def _main(argv: list[str]) -> int:
         elif args.cmd == "resolve":
             out = await settle_market(await _market_id(args.slug), args.outcome)
             print(f"resolved {args.slug} {args.outcome}: status={out['market']['status']}")
+        elif args.cmd == "reports":
+            await _reports()
+        elif args.cmd == "hide":
+            await hide_market(await _market_id(args.slug))
+            print(f"hidden {args.slug}")
+        elif args.cmd == "dismiss":
+            await _dismiss(args.slug)
+        elif args.cmd == "forget":
+            await _forget(args.user_id)
+        elif args.cmd == "errors":
+            await _errors()
         elif args.cmd == "intel-check":
             return await _intel_check()
         elif args.cmd == "outbox":

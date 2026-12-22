@@ -65,12 +65,26 @@ cd services/api
 uv run python -m app.admin list-due              # past close, unresolved, with auto-cancel times
 uv run python -m app.admin resolve <slug> yes|no # settle and pay winners
 uv run python -m app.admin cancel <slug>         # void and refund cost basis
+uv run python -m app.admin reports               # markets readers have reported
+uv run python -m app.admin hide <slug>           # refund holders, then remove it from every page
+uv run python -m app.admin dismiss <slug>        # close its reports and keep it
+uv run python -m app.admin errors                # unhandled errors of the last 30 days
+uv run python -m app.admin forget <user id>      # remove a person's email, name and sign-in
 ```
 
 In Temporal mode an operator resolution or a cancellation settles the
 database directly; the market's workflow stays parked waiting for a
 signal and is harmless. Settlement refuses a cancelled market, so a
 late signal can't pay out on it.
+
+## Reported and hidden markets
+
+Any signed-in reader can report a market, once each. The daily run of the
+"Live site" workflow fails, and so emails the owner, while a report waits. An operator either
+dismisses the reports or hides the market. Hiding cancels the market first if
+it hasn't resolved, so holders get their money back; the database refuses to
+hide one that is still live. The page then answers 404 and the market leaves
+lists, search, categories and profiles.
 
 ## Deploying this policy to an existing database
 

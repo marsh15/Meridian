@@ -17,6 +17,7 @@ import TradePanel from "@/components/TradePanel";
 import PositionCard from "@/components/PositionCard";
 import RecentTrades from "@/components/RecentTrades";
 import MarketCard from "@/components/MarketCard";
+import ReportMarket from "@/components/ReportMarket";
 import BriefCard from "@/components/BriefCard";
 import ExplainPanel from "@/components/ExplainPanel";
 import { useIntelStatus } from "@/hooks/useIntelStatus";
@@ -212,6 +213,7 @@ export default function MarketDetail() {
               <span>Fee</span>
               <b>None (demo)</b>
             </div>
+            <ReportMarket slug={market.slug} />
           </div>
         </aside>
 

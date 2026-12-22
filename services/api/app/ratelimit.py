@@ -111,6 +111,11 @@ async def create_market_limit(user: dict = Depends(require_user)) -> dict:
     return user
 
 
+async def report_limit(user: dict = Depends(require_user)) -> dict:
+    await _enforce("reports", f"u{user['id']}", settings.market_reports_per_hour, 3600)
+    return user
+
+
 async def reset_limit(user: dict = Depends(require_user)) -> dict:
     """Account reset: sells back positions and mints the difference."""
     await _enforce("reset", f"u{user['id']}", settings.account_resets_per_hour, 3600)
