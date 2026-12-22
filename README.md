@@ -7,7 +7,11 @@ market maker, instant fills, live prices over SSE, play money.
 
 ![Meridian demo](docs/demo.gif)
 
-<sub>22-second demo. [Download the full-quality video with sound](https://github.com/marsh15/Meridian/raw/main/docs/demo.mp4).</sub>
+<sub>26-second demo. [Download the full-quality video with sound](https://github.com/marsh15/Meridian/raw/main/docs/demo.mp4).</sub>
+
+| A market | Your portfolio |
+|---|---|
+| ![A market page: price chart, order form and your position](docs/screenshots/market.jpg) | ![Portfolio: net worth, profit and open positions](docs/screenshots/portfolio.jpg) |
 
 ## Live demo
 

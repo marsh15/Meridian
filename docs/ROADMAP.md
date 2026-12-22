@@ -107,7 +107,7 @@ system intact; that boundary held.
 ## Left before v1.0
 
 - [x] CI: browser tests, image build and image smoke test pass on GitHub.
-- [ ] CI: require those checks before anything reaches `main`.
+- [x] CI: those checks are required before anything reaches `main`.
 - [ ] Release: back up the live database, then apply the pending migrations
       in the order [database-operations.md](database-operations.md) gives.
 - [ ] Release: walk through signup, a two-user trade and a settlement live,
@@ -116,4 +116,5 @@ system intact; that boundary held.
 - [ ] Operations: rehearse one restore from a live backup.
 - [x] Public pages: how it works, privacy, contact.
 - [x] Moderation: report, hide and dismiss ([market-lifecycle.md](market-lifecycle.md)).
-- [ ] Presentation: new screenshots and demo video, release notes, tag.
+- [x] Presentation: new screenshots, demo video and [release notes](../CHANGELOG.md).
+- [ ] Presentation: tag `v1.0.0` once the release is live.
