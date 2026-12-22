@@ -43,12 +43,18 @@ BACKUPS = REPO / "backups"
 sys.path.insert(0, str(REPO / "services" / "api"))
 
 # Migration order; a check knows which objects each revision must have made.
-REVISIONS = [f"m{n:04d}" for n in range(1, 13)]
+REVISIONS = sorted(
+    p.stem[:5] for p in (REPO / "services/api/alembic/versions").glob("m[0-9]*_*.py")
+)
 REQUIRED_INDEXES = {
     "m0010": ["uq_users_display_name_lower"],
     "m0011": ["ix_sessions_expires_at"],
     "m0012": ["ix_idempotency_keys_created_at", "ix_intel_artifacts_created_at",
               "ix_outbox_events_published_at"],
+    "m0013": ["ix_trades_market_feed", "ix_trades_market_amount",
+              "ix_price_history_market_feed", "ix_markets_created",
+              "ix_outbox_events_lifecycle", "ix_ledger_entries_minted"],
+    "m0014": ["ix_intel_usage_created_at", "ix_intel_usage_user"],
 }
 # Session rows are bearer credentials (hashed since m0011) and disposable:
 # their data is never written into a backup. A restore signs everyone out.

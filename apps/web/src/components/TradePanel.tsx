@@ -1,38 +1,29 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { fmtMoney } from "@/lib/format";
-import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/auth/AuthContext";
-import { api } from "@/lib/api";
 import { sharesForDollars, sellCents } from "@/lib/amm";
-import { createOrderKeys, orderErrorMessage } from "@/lib/orderKeys";
 import { usePref } from "@/lib/prefs";
 import { useHotkeys } from "@/hooks/useHotkeys";
+import { useOrder } from "@/hooks/useOrder";
 import type { MarketDetail } from "@meridian/contracts";
 
 const PRESETS = [10, 50, 100, 250];
 
 export default function TradePanel({
   market,
-  onDone,
   setToast,
 }: {
   market: MarketDetail;
-  onDone: () => void;
   setToast: (msg: string, isError?: boolean) => void;
 }) {
-  const { user, openAuth, setBalanceCents } = useAuth();
-  const qc = useQueryClient();
+  const { user, openAuth } = useAuth();
   const [side, setSide] = useState<"yes" | "no">("yes");
   const [action, setAction] = useState<"buy" | "sell">("buy");
   const [dollars, setDollars] = useState<number | "">(50);
   const [sellShares, setSellShares] = useState<number | "">(0);
-  const [busy, setBusy] = useState(false);
-  // synchronous guard — a double-click fires two handlers before the busy
-  // state re-renders, and each order keeps one key so retries dedupe server-side
-  const inFlight = useRef(false);
-  const [keys] = useState(() => createOrderKeys());
+  const { place, busy } = useOrder(market.slug, setToast);
   const [shortcuts] = usePref("shortcuts");
 
   const tradable = market.status === "open";
@@ -97,31 +88,16 @@ export default function TradePanel({
   const canSubmit = tradable && !!user && (action === "buy" ? buyOk : sellOk);
 
   async function submit() {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setBusy(true);
-    const body =
+    const res = await place(
       action === "buy"
         ? { side, action, dollarsCents: Math.round(Number(dollars) * 100) }
-        : { side, action, shares: Number(sellShares) };
-    try {
-      const res = await api.order(market.slug, body, keys.keyFor(body));
-      keys.settled();
-      setBalanceCents(res.balanceCents);
-      setToast(
-        `${res.fill.action === "buy" ? "Bought" : "Sold"} ${res.fill.shares} ${side.toUpperCase()} @ ${res.fill.priceCents}¢`,
-      );
-      setSellShares(0);
-      qc.invalidateQueries({ queryKey: ["market", market.slug] });
-      qc.invalidateQueries({ queryKey: ["markets"] });
-      onDone();
-    } catch (err) {
-      keys.settled(err);
-      setToast(orderErrorMessage(err), true);
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
-    }
+        : { side, action, shares: Number(sellShares) },
+    );
+    if (!res) return;
+    setToast(
+      `${res.fill.action === "buy" ? "Bought" : "Sold"} ${res.fill.shares} ${side.toUpperCase()} @ ${res.fill.priceCents}¢`,
+    );
+    setSellShares(0);
   }
 
   // creators resolve their market, so they can't also trade it (ADR 0002)

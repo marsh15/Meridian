@@ -118,6 +118,7 @@ export default function CreateMarketModal({ onClose }: { onClose: () => void }) 
                 type="date"
                 required
                 min={minDate}
+                max="2099-12-31"
                 value={closesAt}
                 onChange={(e) => setClosesAt(e.target.value)}
               />

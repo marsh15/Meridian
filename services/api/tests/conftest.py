@@ -50,6 +50,24 @@ def _database():
     yield
 
 
+async def _empty_tables(conn) -> None:
+    """Back to a freshly migrated database. DELETE, not TRUNCATE: these
+    tables hold a handful of rows, and TRUNCATE rewrites every table and
+    index file (0.7 s against 0.05 s, once per test). Children go first."""
+    for table in (
+        "intel_usage", "intel_artifacts",
+        "sessions", "positions", "trades", "price_history", "outbox_events",
+        "idempotency_keys", "candles_1m", "market_stats", "trade_facts",
+        "processed_events", "ledger_entries", "ledger_accounts", "markets", "users",
+    ):
+        await conn.execute(text(f"DELETE FROM {table}"))
+    await conn.execute(text(
+        "SELECT setval(pg_get_serial_sequence(t, 'id'), 1, false) FROM unnest(ARRAY["
+        "'users', 'markets', 'positions', 'trades', 'price_history', 'outbox_events', "
+        "'ledger_accounts', 'ledger_entries']) AS t"
+    ))
+
+
 @pytest.fixture
 async def client():
     from app import ratelimit
@@ -67,12 +85,7 @@ async def client():
     ratelimit._local.clear()
     await reset_creators()
     async with engine.begin() as conn:
-        await conn.execute(
-            text("TRUNCATE sessions, positions, trades, price_history, outbox_events, "
-                 "idempotency_keys, candles_1m, market_stats, trade_facts, "
-                 "processed_events, ledger_entries, ledger_accounts, "
-                 "markets, users RESTART IDENTITY CASCADE")
-        )
+        await _empty_tables(conn)
 
 
 @pytest.fixture

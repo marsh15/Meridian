@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError
 
 from app.config import settings
 from app.fanout import tick_hub
@@ -96,6 +97,20 @@ async def server_error(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse(
         status_code=500, content={"error": "Internal server error."}, headers=dict(DEFAULTS)
     )
+
+
+# SQLSTATEs that mean "this value cannot be stored or compared": a NUL byte or
+# lone surrogate in text, an id past the column's range, broken JSON
+_BAD_VALUE = {"22000", "22003", "22021", "22P02", "22P05"}
+
+
+@app.exception_handler(DBAPIError)
+async def database_error(request: Request, exc: DBAPIError) -> JSONResponse:
+    """One rule for every route instead of a check per parameter."""
+    if getattr(exc.orig, "sqlstate", None) in _BAD_VALUE:
+        log.warning("rejected value on %s %s: %s", request.method, request.url.path, exc.orig)
+        return JSONResponse(status_code=400, content={"error": "Invalid request."})
+    raise exc
 
 
 @app.exception_handler(RequestValidationError)

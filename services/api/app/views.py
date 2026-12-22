@@ -8,6 +8,9 @@ from typing import Any
 
 from sqlalchemy import text
 
+from app.amm import price_yes
+from app.config import settings
+
 MARKET_SELECT_SQL = """
     SELECT m.*,
       u.display_name AS creator_name,
@@ -30,11 +33,11 @@ def select_market(where: str = "") -> Any:
     return text(MARKET_SELECT_SQL + where)
 
 
-def _price_cents(m: Any) -> int:
+def yes_price_cents(m: Any) -> int:
+    """The YES price every read shows: the settlement price once resolved,
+    the AMM's marginal price before that."""
     if m["status"] == "resolved":
         return 100 if m["outcome"] == "yes" else 0
-    from app.amm import price_yes
-
     return round(price_yes(m["q_yes"], m["q_no"]) * 100)
 
 
@@ -45,16 +48,18 @@ def market_status(status: str, closes_at: datetime) -> str:
 
 
 def _auto_cancel_at(m: Any) -> str | None:
-    if m["status"] not in ("open", "closed") or not hasattr(m["closes_at"], "isoformat"):
+    if m["status"] not in ("open", "closed"):
         return None
-    from app.config import settings
-
-    return (m["closes_at"] + timedelta(days=settings.market_abandon_after_days)).isoformat()
+    try:
+        return (m["closes_at"] + timedelta(days=settings.market_abandon_after_days)).isoformat()
+    except OverflowError:
+        # a close date at the end of the calendar must not fail the whole list
+        return None
 
 
 def market_view(m: Any, **extras: Any) -> dict:
     """m: row mapping with the MARKET_SELECT columns."""
-    price = _price_cents(m)
+    price = yes_price_cents(m)
     change = 0 if m["price_24h_ago"] is None else price - int(m["price_24h_ago"])
     view = {
         "id": m["slug"],
@@ -64,10 +69,8 @@ def market_view(m: Any, **extras: Any) -> dict:
         "category": m["category"],
         "description": m["description"],
         "resolution": m["resolution_rules"],
-        "closesAt": (m["closes_at"].isoformat()
-                     if hasattr(m["closes_at"], "isoformat") else m["closes_at"]),
-        "createdAt": (m["created_at"].isoformat()
-                      if hasattr(m["created_at"], "isoformat") else m["created_at"]),
+        "closesAt": m["closes_at"].isoformat(),
+        "createdAt": m["created_at"].isoformat(),
         "price": price,
         "change24h": change,
         "status": market_status(m["status"], m["closes_at"]),
@@ -88,19 +91,6 @@ def market_card(m: Any, history: list[int]) -> dict:
     view = market_view(m, history=history)
     del view["description"], view["resolution"]
     return view
-
-
-def tick_payload(m: Any, seq: int) -> dict:
-    """Minimal snapshot carried on the SSE stream (ADR 0004)."""
-    return {
-        "type": "tick",
-        "slug": m["slug"],
-        "seq": seq,
-        "price": _price_cents(m),
-        "status": m["status"],
-        "outcome": m["outcome"],
-        "eventSeq": seq,
-    }
 
 
 def decimal_shares(x: Decimal | float | None) -> float:

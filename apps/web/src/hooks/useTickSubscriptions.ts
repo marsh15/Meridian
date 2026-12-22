@@ -2,12 +2,13 @@
 
 /* Portfolio terminal live P&L (global SSE tap, shared connection).
    Ticks for slugs the viewer doesn't hold are dropped before they ever
-   reach state. Prices are patched locally — the portfolio query is never
-   refetched per tick. */
+   reach state. Prices are patched locally: the portfolio is refetched only
+   when a held market settles, because that pays the position out. */
 
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { TickSchema } from "@meridian/contracts";
+import { useAuth } from "@/auth/AuthContext";
 import { subscribeStream } from "@/lib/sse";
 
 export interface LiveTick {
@@ -21,6 +22,7 @@ export interface LiveTick {
 export function useTickSubscriptions(slugs: readonly string[] | null) {
   const [ticks, setTicks] = useState<Record<string, LiveTick>>({});
   const qc = useQueryClient();
+  const { refreshUser } = useAuth();
   const held = useRef<ReadonlySet<string>>(new Set());
 
   /* the held set moves with the data; the connection does not */
@@ -43,6 +45,10 @@ export function useTickSubscriptions(slugs: readonly string[] | null) {
       if (!parsed.success) return;
       const t = parsed.data;
       if (!held.current.has(t.slug)) return;
+      if (t.status === "resolved" || t.status === "cancelled") {
+        void qc.invalidateQueries({ queryKey: ["portfolio"] });
+        void refreshUser();
+      }
       setTicks((prev) => {
         const before = prev[t.slug];
         const dir =
@@ -58,13 +64,19 @@ export function useTickSubscriptions(slugs: readonly string[] | null) {
       });
     };
     return subscribeStream("/api/stream", listener, {
-      // ticks were missed: refetch the marks, then drop the overlay that
-      // would otherwise keep showing pre-disconnect prices over them
+      // ticks were missed, perhaps a payout too: refetch, then drop the
+      // overlay's pre-disconnect prices but keep what ticked meanwhile
       onResync: () => {
-        void qc.invalidateQueries({ queryKey: ["portfolio"] }).then(() => setTicks({}));
+        const since = Date.now();
+        void refreshUser();
+        void qc.invalidateQueries({ queryKey: ["portfolio"] }).then(() =>
+          setTicks((prev) =>
+            Object.fromEntries(Object.entries(prev).filter(([, t]) => t.at >= since)),
+          ),
+        );
       },
     });
-  }, [enabled, qc]);
+  }, [enabled, qc, refreshUser]);
 
   return ticks;
 }

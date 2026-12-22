@@ -80,6 +80,55 @@ async def close_market(market_id: int) -> bool:
     return True
 
 
+async def _pay_and_clear_book(
+    session: AsyncSession, market_id: int, payouts: list[tuple[int, int]],
+    *, ref_type: str = "payout", memo: str | None = None,
+) -> None:
+    """End of a market's book, for settlement and cancellation alike: credit
+    each trader, empty every position, journal the payments, and drain what
+    is left in escrow (LMSR subsidy or surplus) to the system account."""
+    for user_id, cents in payouts:
+        await session.execute(
+            text("UPDATE users SET balance_cents = balance_cents + :c WHERE id = :id"),
+            {"c": cents, "id": user_id},
+        )
+    await session.execute(
+        text("UPDATE positions SET shares = 0, cost_cents = 0 WHERE market_id = :m"),
+        {"m": market_id},
+    )
+    await ledger.post_payouts(session, market_id, payouts, ref_type=ref_type, memo=memo)
+    residual = (
+        await session.execute(
+            text("SELECT COALESCE(SUM(CASE WHEN e.direction = 'debit' "
+                 "THEN e.amount_cents ELSE -e.amount_cents END), 0) "
+                 "FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id "
+                 "WHERE a.kind = 'market_escrow' AND a.market_id = :m"),
+            {"m": market_id},
+        )
+    ).scalar_one()
+    await ledger.clear_settled_escrow(session, market_id, int(residual), memo=memo)
+
+
+async def _lock_holders(session: AsyncSession, market_id: int) -> list[Any]:
+    """Every live position, locked. Users before positions: the order all
+    other writers take. The market row lock (already held) means no new
+    holder can appear between the two statements."""
+    await session.execute(
+        text("SELECT id FROM users WHERE id IN (SELECT user_id FROM positions "
+             "WHERE market_id = :m AND (shares > 0 OR cost_cents > 0)) "
+             "ORDER BY id FOR UPDATE"),
+        {"m": market_id},
+    )
+    return list((
+        await session.execute(
+            text("SELECT user_id, side, shares, cost_cents FROM positions "
+                 "WHERE market_id = :m AND (shares > 0 OR cost_cents > 0) "
+                 "ORDER BY user_id, side FOR UPDATE"),
+            {"m": market_id},
+        )
+    ).mappings().all())
+
+
 async def settle_market(market_id: int, outcome: str) -> dict[str, Any]:
     """Resolution → settlement → payout → notify, in one transaction:
     winners are paid $1/share, the book is cleared, the final price is
@@ -108,79 +157,32 @@ async def settle_market(market_id: int, outcome: str) -> dict[str, Any]:
                 fresh = await _load_view(session, market_id)
                 return {"market": market_view(fresh)}
 
-            await session.execute(
-                text("UPDATE markets SET status = 'resolved', outcome = :o WHERE id = :id"),
-                {"o": outcome, "id": market_id},
-            )
-            await session.execute(
-                text("INSERT INTO price_history (market_id, price_cents) VALUES (:m, :p)"),
-                {"m": market_id, "p": 100 if outcome == "yes" else 0},
-            )
+            final_price = 100 if outcome == "yes" else 0
             seq = (
                 await session.execute(
-                    text("UPDATE markets SET event_seq = event_seq + 1 WHERE id = :id "
-                         "RETURNING event_seq"),
-                    {"id": market_id},
+                    text("UPDATE markets SET status = 'resolved', outcome = :o, "
+                         "event_seq = event_seq + 1 WHERE id = :id RETURNING event_seq"),
+                    {"o": outcome, "id": market_id},
                 )
             ).scalar_one()
-
-            # lock winners' user rows before their positions — the same
-            # user → position order every other writer takes
-            winner_ids = (
-                await session.execute(
-                    text("SELECT DISTINCT user_id FROM positions "
-                         "WHERE market_id = :m AND side = :s AND shares > 0"),
-                    {"m": market_id, "s": outcome},
-                )
-            ).scalars().all()
-            if winner_ids:
-                await session.execute(
-                    text("SELECT id FROM users WHERE id = ANY(:ids) ORDER BY id FOR UPDATE"),
-                    {"ids": sorted(winner_ids)},
-                )
-            winners = (
-                await session.execute(
-                    text("SELECT user_id, shares FROM positions "
-                         "WHERE market_id = :m AND side = :s AND shares > 0 "
-                         "ORDER BY user_id FOR UPDATE"),
-                    {"m": market_id, "s": outcome},
-                )
-            ).mappings().all()
-            payouts: list[tuple[int, int]] = []
-            for p in winners:
-                payout = int(Decimal(p["shares"]) * 100)
-                await session.execute(
-                    text("UPDATE users SET balance_cents = balance_cents + :pay WHERE id = :id"),
-                    {"pay": payout, "id": p["user_id"]},
-                )
-                payouts.append((p["user_id"], payout))
-            # winning shares became cash, losing shares expired — clear the book
             await session.execute(
-                text("UPDATE positions SET shares = 0, cost_cents = 0 WHERE market_id = :m"),
-                {"m": market_id},
+                text("INSERT INTO price_history (market_id, price_cents) VALUES (:m, :p)"),
+                {"m": market_id, "p": final_price},
             )
-            await ledger.post_payouts(session, market_id, payouts)
-            # LMSR payouts can exceed trading receipts. Settle the
-            # difference with the system account in either direction.
-            residual = (
-                await session.execute(
-                    text("SELECT COALESCE(SUM(CASE WHEN e.direction = 'debit' "
-                         "THEN e.amount_cents ELSE -e.amount_cents END), 0) "
-                         "FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id "
-                         "WHERE a.kind = 'market_escrow' AND a.market_id = :m"),
-                    {"m": market_id},
-                )
-            ).scalar_one()
-            await ledger.clear_settled_escrow(session, market_id, int(residual))
+            payouts = [
+                (p["user_id"], int(Decimal(p["shares"]) * 100))
+                for p in await _lock_holders(session, market_id)
+                if p["side"] == outcome and p["shares"] > 0
+            ]
+            await _pay_and_clear_book(session, market_id, payouts)
             await record_event(
                 session,
                 aggregate=f"market:{m['slug']}",
                 event_type="MarketResolved",
                 payload={"slug": m["slug"], "seq": seq, "outcome": outcome,
-                         "winnersPaid": len(winners)},
+                         "winnersPaid": len(payouts)},
                 notify={"type": "tick", "slug": m["slug"], "seq": seq,
-                        "price": 100 if outcome == "yes" else 0,
-                        "status": "resolved", "outcome": outcome},
+                        "price": final_price, "status": "resolved", "outcome": outcome},
             )
 
         fresh = await _load_view(session, market_id)
@@ -196,7 +198,6 @@ async def cancel_market(market_id: int, reason: str) -> dict[str, Any]:
     and whatever escrow remains (LMSR subsidy or surplus) settles with the
     system account exactly as settlement does. Idempotent: cancelling a
     cancelled market returns its view; a resolved market is an error."""
-    memo = f"cancellation market {market_id}"
     async with SessionFactory() as session:
         async with session.begin():
             row = (
@@ -214,40 +215,13 @@ async def cancel_market(market_id: int, reason: str) -> dict[str, Any]:
                 fresh = await _load_view(session, market_id)
                 return {"market": market_view(fresh)}
 
-            # same user → position lock order as settle_market and trading
-            holder_ids = (
-                await session.execute(
-                    text("SELECT DISTINCT user_id FROM positions "
-                         "WHERE market_id = :m AND (shares > 0 OR cost_cents > 0)"),
-                    {"m": market_id},
-                )
-            ).scalars().all()
-            if holder_ids:
-                await session.execute(
-                    text("SELECT id FROM users WHERE id = ANY(:ids) ORDER BY id FOR UPDATE"),
-                    {"ids": sorted(holder_ids)},
-                )
-            rows = (
-                await session.execute(
-                    text("SELECT user_id, cost_cents FROM positions "
-                         "WHERE market_id = :m AND (shares > 0 OR cost_cents > 0) "
-                         "ORDER BY user_id, side FOR UPDATE"),
-                    {"m": market_id},
-                )
-            ).mappings().all()
             per_user: dict[int, int] = {}
-            for p in rows:
-                cost = max(int(p["cost_cents"]), 0)
-                per_user[p["user_id"]] = per_user.get(p["user_id"], 0) + cost
-            refunds = sorted((uid, amt) for uid, amt in per_user.items() if amt > 0)
-            for uid, amt in refunds:
-                await session.execute(
-                    text("UPDATE users SET balance_cents = balance_cents + :a WHERE id = :id"),
-                    {"a": amt, "id": uid},
-                )
-            await session.execute(
-                text("UPDATE positions SET shares = 0, cost_cents = 0 WHERE market_id = :m"),
-                {"m": market_id},
+            for p in await _lock_holders(session, market_id):
+                per_user[p["user_id"]] = per_user.get(p["user_id"], 0) + int(p["cost_cents"])
+            refunds = sorted((uid, cents) for uid, cents in per_user.items() if cents > 0)
+            await _pay_and_clear_book(
+                session, market_id, refunds, ref_type="refund",
+                memo=f"cancellation market {market_id}",
             )
             seq = (
                 await session.execute(
@@ -256,24 +230,13 @@ async def cancel_market(market_id: int, reason: str) -> dict[str, Any]:
                     {"id": market_id},
                 )
             ).scalar_one()
-            await ledger.post_payouts(session, market_id, refunds, ref_type="refund", memo=memo)
-            residual = (
-                await session.execute(
-                    text("SELECT COALESCE(SUM(CASE WHEN e.direction = 'debit' "
-                         "THEN e.amount_cents ELSE -e.amount_cents END), 0) "
-                         "FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id "
-                         "WHERE a.kind = 'market_escrow' AND a.market_id = :m"),
-                    {"m": market_id},
-                )
-            ).scalar_one()
-            await ledger.clear_settled_escrow(session, market_id, int(residual), memo=memo)
             await record_event(
                 session,
                 aggregate=f"market:{m['slug']}",
                 event_type="MarketCancelled",
                 payload={"slug": m["slug"], "seq": seq, "reason": reason,
                          "tradersRefunded": len(refunds),
-                         "refundedCents": sum(a for _, a in refunds)},
+                         "refundedCents": sum(cents for _, cents in refunds)},
                 notify={"type": "tick", "slug": m["slug"], "seq": seq,
                         "price": round(price_yes(m["q_yes"], m["q_no"]) * 100),
                         "status": "cancelled", "outcome": None},
@@ -307,17 +270,20 @@ async def sweep_once(now: datetime | None = None) -> dict[str, int]:
             )
         ).scalars().all()
     closed = cancelled = 0
-    for market_id in due:
-        if market_id in abandoned:
-            continue
-        closed += int(await close_market(market_id))
-    for market_id in abandoned:
+    for market_id in [*(i for i in due if i not in abandoned), *abandoned]:
         try:
-            await cancel_market(market_id, "abandoned")
-            cancelled += 1
+            if market_id in abandoned:
+                await cancel_market(market_id, "abandoned")
+                cancelled += 1
+            else:
+                closed += int(await close_market(market_id))
         except LifecycleError:
             # resolved between the scan and the lock — nothing to do
             pass
+        except Exception:
+            # one market must not keep every later one from closing: the scan
+            # is ordered, so it would be first again on every sweep
+            log.exception("lifecycle sweep: market %s failed; continuing", market_id)
     return {"closed": closed, "cancelled": cancelled}
 
 

@@ -8,7 +8,7 @@ import { fmtVol } from "@/lib/format";
 import { homeHref } from "@/lib/homeUrl";
 import { usePref } from "@/lib/prefs";
 import { useAuth } from "@/auth/AuthContext";
-import { isDialogOpen } from "@/hooks/useHotkeys";
+import { useHotkeys } from "@/hooks/useHotkeys";
 import { useMarketSearch } from "@/hooks/useMarketSearch";
 import { useMarketsStream, useStreamLive } from "@/hooks/useMarketStream";
 import MarketCard from "@/components/MarketCard";
@@ -116,26 +116,15 @@ export default function HomeScreen({
   const streamLive = useStreamLive();
 
   /* "/" focuses search from anywhere — keyboard actions skip animation */
-  useEffect(() => {
-    if (!shortcuts) return;
-    function onKey(e: KeyboardEvent) {
-      if (isDialogOpen()) return;
-      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
-      const el = document.activeElement;
-      const typing =
-        el instanceof HTMLElement &&
-        (el.tagName === "INPUT" ||
-          el.tagName === "TEXTAREA" ||
-          el.tagName === "SELECT" ||
-          el.isContentEditable);
-      if (typing) return;
-      e.preventDefault();
-      searchRef.current?.focus();
-      searchRef.current?.select();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [shortcuts]);
+  useHotkeys(
+    {
+      "/": () => {
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      },
+    },
+    shortcuts,
+  );
 
   const cats = useMemo(
     () => ["All", ...(index?.categories ?? []).map((c) => c.name)],

@@ -1,31 +1,20 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { api } from "@/lib/api";
+import { useState } from "react";
 import { fmtMoney } from "@/lib/format";
-import { createOrderKeys, orderErrorMessage } from "@/lib/orderKeys";
-import { useAuth } from "@/auth/AuthContext";
+import { useOrder } from "@/hooks/useOrder";
 import type { MarketDetail } from "@meridian/contracts";
 
 /* one row per side the user holds */
 export default function PositionCard({
   market,
-  onDone,
   setToast,
 }: {
   market: MarketDetail;
-  onDone: () => void;
   setToast: (msg: string, isError?: boolean) => void;
 }) {
-  const { setBalanceCents } = useAuth();
-  const qc = useQueryClient();
-  // a double-click fires two handlers before any re-render — the second
-  // would race the first and lose loudly. One sell at a time, each with
-  // its own idempotency key so retries dedupe server-side.
-  const inFlight = useRef(false);
-  const [selling, setSelling] = useState<"yes" | "no" | null>(null);
-  const [keys] = useState(() => createOrderKeys());
+  const { place, busy } = useOrder(market.slug, setToast);
+  const [selling, setSelling] = useState<"yes" | "no" | null>(null); // which button says so
   const pos = market.yourPosition;
   if (!pos) return null;
 
@@ -35,24 +24,9 @@ export default function PositionCard({
   if (!sides.length) return null;
 
   const sellAll = async (side: "yes" | "no") => {
-    if (inFlight.current) return;
-    inFlight.current = true;
     setSelling(side);
-    const body = { side, action: "sell", shares: pos[side].shares };
-    try {
-      const res = await api.order(market.slug, body, keys.keyFor(body));
-      keys.settled();
-      setBalanceCents(res.balanceCents);
-      setToast(`Sold ${res.fill.shares} ${side.toUpperCase()} for $${(res.fill.amountCents / 100).toFixed(2)}`);
-      qc.invalidateQueries({ queryKey: ["market", market.slug] });
-      onDone();
-    } catch (err) {
-      keys.settled(err);
-      setToast(orderErrorMessage(err), true);
-    } finally {
-      inFlight.current = false;
-      setSelling(null);
-    }
+    const res = await place({ side, action: "sell", shares: pos[side].shares });
+    if (res) setToast(`Sold ${res.fill.shares} ${side.toUpperCase()} for ${fmtMoney(res.fill.amountCents)}`);
   };
 
   return (
@@ -80,10 +54,10 @@ export default function PositionCard({
               <button
                 className="btn-mini"
                 onClick={() => sellAll(side)}
-                disabled={selling !== null}
+                disabled={busy}
                 aria-label={`Sell all ${side.toUpperCase()} shares`}
               >
-                {selling === side ? "Selling…" : "Sell all"}
+                {busy && selling === side ? "Selling…" : "Sell all"}
               </button>
             )}
           </div>

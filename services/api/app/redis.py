@@ -126,9 +126,3 @@ async def invalidate_markets_cache() -> None:
         await r.delete(MARKETS_CACHE_KEY)
     except Exception as err:
         mark_down(err)
-
-
-def reset_for_tests() -> None:
-    """Swap in a fresh state (tests inject fakeredis via this module)."""
-    global _client, _retry_at, _last_warn
-    _client, _retry_at, _last_warn = None, 0.0, 0.0

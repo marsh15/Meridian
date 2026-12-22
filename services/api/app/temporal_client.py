@@ -28,7 +28,8 @@ _client: Client | None = None
 async def _get_client() -> Client:
     global _client
     if _client is None:
-        _client = await Client.connect(settings.temporal_address)
+        _client = await Client.connect(
+            settings.temporal_address, namespace=settings.temporal_namespace)
     return _client
 
 
@@ -70,8 +71,8 @@ async def request_resolution(market: dict, outcome: str) -> None:
             status = (await session.execute(
                 text("SELECT status FROM markets WHERE id = :id"), {"id": market["id"]}
             )).scalar_one_or_none()
-        if status == "resolved":
-            return
+        if status in ("resolved", "cancelled"):
+            return  # final either way; the caller reads which one
         await asyncio.sleep(0.1)
     # The signal is recorded in the workflow's history, so the worker will
     # settle the market whenever it gets to it (even after a restart). Slow is

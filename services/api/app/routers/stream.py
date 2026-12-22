@@ -26,7 +26,7 @@ from starlette.types import Receive, Scope, Send
 from app.config import settings
 from app.db import SessionFactory
 from app.fanout import tick_hub
-from app.views import market_status
+from app.views import market_status, yes_price_cents
 
 router = APIRouter(prefix="/api")
 
@@ -66,12 +66,8 @@ async def _market_snapshot(slug: str) -> dict | None:
     await anyio.lowlevel.checkpoint_if_cancelled()
     if row is None:
         return None
-    from app.amm import price_yes
-
-    price = 100 if row.status == "resolved" and row.outcome == "yes" else (
-        0 if row.status == "resolved" else round(price_yes(row.q_yes, row.q_no) * 100)
-    )
-    return {"type": "tick", "slug": row.slug, "seq": row.event_seq, "price": price,
+    return {"type": "tick", "slug": row.slug, "seq": row.event_seq,
+            "price": yes_price_cents(row._mapping),
             "status": market_status(row.status, row.closes_at), "outcome": row.outcome}
 
 

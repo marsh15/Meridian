@@ -67,6 +67,18 @@ describe("subscribeStream", () => {
     expect(seen).toEqual(["a:5", "b:1", "a:5", "a:6"]);
   });
 
+  it("tells a late subscriber the stream is down, not live", () => {
+    const { es } = open("/late");
+    es.fail(FakeEventSource.CLOSED);
+    const status = vi.fn();
+    const leave = subscribeStream("/late", () => {}, { onStatus: status });
+    expect(status.mock.calls).toEqual([[false]]);
+    vi.advanceTimersByTime(1_000);
+    FakeEventSource.all[1].emit("open");
+    expect(status).toHaveBeenLastCalledWith(true);
+    leave();
+  });
+
   it("resyncs after a dropped connection, not on the first open", () => {
     const { onResync, es, seen } = open("/resync");
     expect(onResync).not.toHaveBeenCalled();

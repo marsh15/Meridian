@@ -10,25 +10,17 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.amm import price_yes
 from app.db import get_session
-from app.routers.ledger import NET_MINTED_SUM, realized_pnl
+from app.routers.ledger import (
+    NET_MINTED_SUM,
+    USER_CASH_SUM,
+    position_price_cents,
+    realized_pnl,
+)
 
 router = APIRouter(prefix="/api")
 
-USER_CASH_SUM = (
-    "COALESCE(SUM(CASE WHEN e.direction = 'debit' THEN e.amount_cents "
-    "                 ELSE -e.amount_cents END), 0)"
-)
-
-
 POSITIONS_PAGE_DEFAULT, POSITIONS_PAGE_MAX = 25, 100
-
-
-def _position_price(p) -> int:
-    if p["status"] == "resolved":
-        return 100 if p["outcome"] == "yes" else 0
-    return round(price_yes(p["q_yes"], p["q_no"]) * 100)
 
 
 async def _positions_page(
@@ -56,8 +48,8 @@ async def _positions_page(
         {
             "slug": p["slug"], "question": p["question"], "ticker": p["ticker"],
             "side": p["side"], "shares": float(p["shares"]),
-            "costCents": int(p["cost_cents"]), "priceCents": _position_price(p),
-            "valueCents": round(float(p["shares"]) * _position_price(p)),
+            "costCents": int(p["cost_cents"]), "priceCents": position_price_cents(p),
+            "valueCents": round(float(p["shares"]) * position_price_cents(p)),
             "status": p["status"],
         }
         for p in rows

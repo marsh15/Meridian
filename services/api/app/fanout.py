@@ -47,10 +47,6 @@ class TickHub:
     def enabled(self) -> bool:
         return self._task is not None
 
-    @property
-    def local_subscribers(self) -> int:
-        return len(self._queues)
-
     async def start(self) -> None:
         if self._task is not None or self._starter is not None:
             return

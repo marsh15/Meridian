@@ -16,7 +16,7 @@ lists the trigger that unlocks it.
 | Realtime | SSE + Postgres LISTEN/NOTIFY, fanned out through Redis pub/sub (ADR 0004, ADR 0009) |
 | Events | Transactional outbox table → Kafka relay + consumer groups (ADR 0006, phase 2 shipped) |
 | Store | PostgreSQL 16 (Docker locally, Aiven in production) |
-| Tests | pytest (API: AMM invariants, money, concurrency, lifecycle, ledger, relay/consumers, intel) · Vitest (AMM mirror) · Playwright (local) |
+| Tests | pytest (API: AMM invariants, money, concurrency, lifecycle, ledger, relay/consumers, intel) · Vitest (AMM mirror) · Playwright (CI and local) |
 | Dev | Docker Compose for infra, apps on host |
 
 ## Phase 2: event backbone (shipped)
@@ -103,3 +103,19 @@ system intact; that boundary held.
 - Event timeline overlays, shipped: large trades (≥ window p90) and
   sharp candle moves (≥ 2× median delta) as chart markers, computed
   deterministically; no model needed.
+
+## Left before v1.0
+
+- [ ] CI: first green run of the browser-test and image-smoke jobs (both are
+      new; the image has not been built since the phase 10 build settings).
+- [ ] CI: require those checks before anything reaches `main`.
+- [ ] Release: back up the live database, then apply the pending migrations
+      in the order [database-operations.md](database-operations.md) gives.
+- [ ] Release: walk through signup, a two-user trade and a settlement live,
+      then check `/api/ledger/reconcile`.
+- [ ] Operations: uptime check on `/api/health`, error tracking, and an alert
+      when reconciliation or a lifecycle sweep fails.
+- [ ] Operations: rehearse one restore from backup.
+- [ ] Public pages: how pricing works, play-money notice, privacy, contact.
+- [ ] Moderation: a way to report or hide a market anyone can create.
+- [ ] Presentation: new screenshots and demo video, release notes, tag.

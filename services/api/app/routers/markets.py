@@ -20,6 +20,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import ledger, metrics
@@ -273,6 +274,8 @@ async def _load_categories(session: AsyncSession) -> dict:
 
 MAX_DESCRIPTION_LEN = 2000
 MAX_RESOLUTION_LEN = 2000
+# keeps closes_at + the abandonment window inside the calendar
+MAX_CLOSE_YEAR = 2099
 
 
 class CreateMarketBody(BaseModel):
@@ -311,6 +314,8 @@ async def create_market(
         raise HTTPException(400, "A valid close date is required.") from err
     if close < datetime.now(UTC):
         raise HTTPException(400, "Close date must be in the future.")
+    if close.year > MAX_CLOSE_YEAR:
+        raise HTTPException(400, f"Close date must be in {MAX_CLOSE_YEAR} or earlier.")
     p = body.initialYes
     if p is None or not float(p).is_integer() or not 5 <= p <= 95:
         raise HTTPException(400, "Opening YES price must be 5–95¢.")
@@ -318,8 +323,6 @@ async def create_market(
     q_yes, q_no = opening_q(int(p))
 
     # random 4-char suffixes collide rarely; retry instead of 500ing on one
-    from sqlalchemy.exc import IntegrityError
-
     for _ in range(3):
         slug = market_slug(q)
         ticker = (
@@ -476,6 +479,32 @@ CHART_RANGES: dict[str, tuple[timedelta, timedelta | None]] = {
 }
 BUCKET_LABELS = {"1h": "1 minute", "6h": "5 minutes", "1d": "15 minutes",
                  "1w": "1 hour", "1m": "6 hours", "all": "1 day"}
+CANDLE_ORIGIN = datetime(2000, 1, 1, tzinfo=UTC)  # the date_bin origin below
+
+
+def _flat(at: datetime, bucket: timedelta, price: int) -> dict:
+    """A bucket nobody traded in: the price stood still."""
+    start = CANDLE_ORIGIN + (at - CANDLE_ORIGIN) // bucket * bucket
+    return {"t": int(start.timestamp()), "o": price, "h": price, "l": price, "c": price, "v": 0}
+
+
+def _span_window(
+    candles: list[dict], bucket: timedelta, since: datetime | None, prior: int | None,
+    until: datetime | None,
+) -> list[dict]:
+    """Extend the traded candles to both edges of the window. A price holds
+    until the next trade, so a quiet market is a flat line, not an empty
+    chart, and a line never stops short of now."""
+    out = list(candles)
+    if since is not None and prior is not None:
+        left = _flat(since, bucket, prior)
+        if not out or out[0]["t"] > left["t"]:
+            out.insert(0, left)
+    if until is not None and out:
+        right = _flat(until, bucket, out[-1]["c"])
+        if right["t"] > out[-1]["t"]:
+            out.append(right)
+    return out
 
 
 @router.get("/markets/{slug}/candles")
@@ -497,9 +526,17 @@ async def market_candles(
     bucket, window = CHART_RANGES[range]
     params: dict[str, Any] = {"m": m["id"], "bucket": bucket}
     since_sql = ""
+    now = datetime.now(UTC)
+    since = prior = None
     if window is not None:
-        params["since"] = datetime.now(UTC) - window
+        since = params["since"] = now - window
         since_sql = "AND h.created_at >= :since"
+        prior = (await session.execute(
+            text("SELECT price_cents FROM price_history "
+                 "WHERE market_id = :m AND created_at < :since "
+                 "ORDER BY created_at DESC, id DESC LIMIT 1"),
+            {"m": m["id"], "since": since},
+        )).scalar_one_or_none()
 
     # open/close come from one index probe per bucket edge instead of sorting
     # every price in the range into arrays. Ordered by (created_at, id) like
@@ -617,10 +654,13 @@ async def market_candles(
     markers.sort(key=lambda mk: mk["t"])
     markers = markers[-60:]  # chart clutter guard
 
+    # a settled market's full history ends where it settled
+    live = m["status"] in ("open", "closed")
     return {
         "range": range,
         "bucket": BUCKET_LABELS[range],
-        "candles": candles,
+        "candles": _span_window(candles, bucket, since, prior,
+                                now if live or window is not None else None),
         "markers": markers,
     }
 
@@ -942,6 +982,8 @@ async def resolve_market(
         except (SettlementUnavailable, RPCError, OSError) as err:
             raise HTTPException(503, "Settlement unavailable. Please retry shortly.") from err
         settled = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
+        if settled is not None and settled["status"] == "cancelled":
+            raise HTTPException(400, "Market was cancelled and refunded.")
         if settled is not None and settled["outcome"] not in (None, body.outcome):
             # the workflow keeps the first outcome it received; this request lost
             # that race, so report it the way the inline path does
@@ -987,11 +1029,6 @@ async def cancel_market_route(
         if err.reason == "not_found":
             raise HTTPException(404, "Market not found.") from err
         raise HTTPException(400, "Market is already resolved.") from err
-
-
-@router.get("/categories")
-async def categories() -> dict:
-    return {"categories": CATEGORIES}
 
 
 @router.get("/health")

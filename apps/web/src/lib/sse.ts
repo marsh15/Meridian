@@ -36,6 +36,7 @@ interface SharedStream {
   resyncHandlers: Set<ResyncHandler>;
   lastSeq: Map<string, number>;
   dropped: boolean;
+  live: boolean; // what the status listeners were last told
   dropTimer: ReturnType<typeof setTimeout> | null;
   silenceTimer: ReturnType<typeof setTimeout> | null;
   refCount: number;
@@ -46,6 +47,7 @@ interface SharedStream {
 const streams = new Map<string, SharedStream>();
 
 function notifyStatus(s: SharedStream, live: boolean) {
+  s.live = live;
   for (const h of s.statusHandlers) h(live);
 }
 
@@ -141,6 +143,7 @@ export function subscribeStream(
       resyncHandlers: new Set(),
       lastSeq: new Map(),
       dropped: false,
+      live: true, // a first connect in progress isn't worth announcing
       dropTimer: null,
       silenceTimer: null,
       refCount: 0,
@@ -154,8 +157,8 @@ export function subscribeStream(
   s.handlers.add(onMessage);
   if (onStatus) {
     s.statusHandlers.add(onStatus);
-    // already-connected stream reports live immediately
-    if (hadRefs && s.es) onStatus(true);
+    // joining a stream already in use: hear its current state at once
+    if (hadRefs) onStatus(s.live);
   }
   if (onResync) s.resyncHandlers.add(onResync);
   if (!hadRefs) connect(url, s);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
@@ -25,6 +25,7 @@ export default function MarketDetail() {
   const params = useParams<{ slug: string }>();
   const slug = params?.slug ?? null;
   const qc = useQueryClient();
+  const { refreshUser } = useAuth();
   const intelConfigured = useIntelStatus();
   const setToast = useToast();
 
@@ -32,16 +33,27 @@ export default function MarketDetail() {
     queryKey: ["market", slug],
     queryFn: () => api.market(slug as string),
     enabled: !!slug,
+    staleTime: 0, // a cached copy may predate trades made while away
   });
   useMarketStream(slug);
 
   const { data: list } = useQuery({ queryKey: ["markets"], queryFn: api.markets });
   const market = data?.market;
 
-  const onDone = useCallback(() => {
-    qc.invalidateQueries({ queryKey: ["market", slug] });
-    qc.invalidateQueries({ queryKey: ["markets"] });
-  }, [qc, slug]);
+  const settled = market?.status === "resolved" || market?.status === "cancelled";
+
+  /* settling pays every holder on the page, whoever pressed the button */
+  const wasSettled = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (!market) return;
+    if (wasSettled.current === false && settled) {
+      void refreshUser();
+      for (const queryKey of [["portfolio"], ["markets"], ["categories"], ["candles", slug]]) {
+        void qc.invalidateQueries({ queryKey });
+      }
+    }
+    wasSettled.current = settled;
+  }, [market, settled, slug, refreshUser, qc]);
 
   /* only a 404 means there is no such market; any other failure keeps the
      page that is already showing, or offers another try */
@@ -87,7 +99,6 @@ export default function MarketDetail() {
   const change = changeLabel(market.change24h);
   const resolved = market.status === "resolved";
   const cancelled = market.status === "cancelled";
-  const settled = resolved || cancelled;
   // status === "closed" is the server's word (sweeper transitioned it);
   // the clock check is a pre-sweep fallback for freshly expired markets
   const closed =
@@ -179,10 +190,10 @@ export default function MarketDetail() {
         </div>
 
         <aside className="side-panel">
-          <TradePanel market={market} onDone={onDone} setToast={setToast} />
-          <PositionCard market={market} onDone={onDone} setToast={setToast} />
+          <TradePanel market={market} setToast={setToast} />
+          <PositionCard market={market} setToast={setToast} />
           {market.isCreator && !settled && (
-            <ResolveCard slug={market.slug} onDone={onDone} setToast={setToast} />
+            <ResolveCard slug={market.slug} setToast={setToast} />
           )}
           <div className="card stats-card">
             <div className="stat-line">
@@ -320,82 +331,54 @@ function ChartCard({ market }: { market: MarketDetail }) {
   );
 }
 
-const SETTLE_POLL_MS = 1000;
-const SETTLE_POLL_LIMIT = 60;
+const SETTLE_POLL_MS = 3_000;
 
+type ResolveStep = "choose" | "yes" | "no" | "void" | "sending" | "settling";
+
+/* The page drops this card once the market is settled, so the card only
+   walks up to that point. */
 function ResolveCard({
   slug,
-  onDone,
   setToast,
 }: {
   slug: string;
-  onDone: () => void;
   setToast: (msg: string, isError?: boolean) => void;
 }) {
-  const [confirming, setConfirming] = useState<"yes" | "no" | "void" | null>(null);
-  const [settling, setSettling] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const inFlight = useRef(false);
+  const [step, setStep] = useState<ResolveStep>("choose");
+  const qc = useQueryClient();
 
-  /* one decision at a time, however fast the button is pressed */
-  async function once(run: () => Promise<void>) {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setBusy(true);
+  // 202: the outcome is recorded but the worker hasn't paid out yet. The
+  // stream announces the end; polling covers a tick that got lost.
+  useQuery({
+    queryKey: ["market", slug],
+    queryFn: () => api.market(slug),
+    enabled: step === "settling",
+    refetchInterval: SETTLE_POLL_MS,
+  });
+
+  async function confirm(choice: "yes" | "no" | "void") {
+    setStep("sending");
     try {
-      await run();
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
-    }
-  }
-  const { refreshUser } = useAuth();
-
-  async function finish(outcome: "yes" | "no") {
-    setToast(`Market resolved ${outcome.toUpperCase()}`);
-    await refreshUser();
-    onDone();
-  }
-
-  async function voidMarket() {
-    try {
-      const res = await api.cancel(slug);
-      setConfirming(null);
-      setToast(
-        res.settling
-          ? "Cancellation submitted. Refunds are on their way."
-          : "Market cancelled. Open positions were refunded.",
-      );
-      await refreshUser();
-      onDone();
-    } catch (err) {
-      setToast(err instanceof Error ? err.message : "Something went wrong. Try again.", true);
-    }
-  }
-
-  async function resolve(outcome: "yes" | "no") {
-    try {
-      const res = await api.resolve(slug, outcome);
-      if (!res.settling) {
-        await finish(outcome);
+      const res = await (choice === "void" ? api.cancel(slug) : api.resolve(slug, choice));
+      if (res.settling) {
+        setStep("settling");
+        setToast(
+          choice === "void"
+            ? "Cancellation submitted. Refunds are on their way."
+            : "Resolution submitted. Settlement is finishing…",
+        );
         return;
       }
-      // 202: the outcome is recorded durably but the worker hasn't confirmed
-      // yet. Don't offer the buttons again (a second signal would overwrite
-      // the first); poll until the market reads resolved.
-      setConfirming(null);
-      setSettling(true);
-      setToast("Resolution submitted. Settlement is finishing…");
-      for (let i = 0; i < SETTLE_POLL_LIMIT; i++) {
-        await new Promise((r) => setTimeout(r, SETTLE_POLL_MS));
-        const { market } = await api.market(slug).catch(() => ({ market: null }));
-        if (market?.status === "resolved") {
-          await finish(outcome);
-          return;
-        }
+      setToast(
+        choice === "void"
+          ? "Market cancelled. Open positions were refunded."
+          : `Market resolved ${choice.toUpperCase()}`,
+      );
+      for (const queryKey of [["market", slug], ["markets"], ["categories"]]) {
+        void qc.invalidateQueries({ queryKey });
       }
-      setToast("Settlement is taking longer than usual. Refresh in a minute.", true);
     } catch (err) {
+      setStep("choose");
       setToast(err instanceof Error ? err.message : "Something went wrong. Try again.", true);
     }
   }
@@ -403,52 +386,50 @@ function ResolveCard({
   return (
     <div className="card stats-card resolve-card">
       <div className="label card-label">Creator tools</div>
-      {settling ? (
-        <p className="resolve-q">
-          Settling… this market will resolve shortly.
+      {step === "sending" || step === "settling" ? (
+        <p className="resolve-q" aria-live="polite">
+          {step === "sending"
+            ? "Submitting…"
+            : "Settling… your outcome is recorded, and payouts finish on their own. You can leave this page."}
         </p>
-      ) : confirming === "void" ? (
-        <>
-          <p className="resolve-q">
-            Cancel this market as ambiguous? Every open position is refunded
-            what the trader still has in it, and it can never resolve.
-          </p>
-          <div className="resolve-btns">
-            <button className="btn-mini no" disabled={busy} onClick={() => void once(voidMarket)}>
-              {busy ? "Cancelling…" : "Confirm cancel"}
-            </button>
-            <button className="btn-mini" disabled={busy} onClick={() => setConfirming(null)}>
-              Keep market
-            </button>
-          </div>
-        </>
-      ) : confirming ? (
-        <>
-          <p className="resolve-q">
-            Pay $1 per <b>{confirming === "yes" ? "YES" : "NO"}</b> share and
-            close this market? This can&apos;t be undone.
-          </p>
-          <div className="resolve-btns">
-            <button className="btn-mini yes" disabled={busy} onClick={() => void once(() => resolve(confirming))}>
-              {busy ? "Resolving…" : `Confirm ${confirming === "yes" ? "YES" : "NO"}`}
-            </button>
-            <button className="btn-mini" disabled={busy} onClick={() => setConfirming(null)}>
-              Cancel
-            </button>
-          </div>
-        </>
-      ) : (
+      ) : step === "choose" ? (
         <div className="resolve-btns">
-          <button className="btn-mini yes" onClick={() => setConfirming("yes")}>
+          <button className="btn-mini yes" onClick={() => setStep("yes")}>
             Resolve YES
           </button>
-          <button className="btn-mini no" onClick={() => setConfirming("no")}>
+          <button className="btn-mini no" onClick={() => setStep("no")}>
             Resolve NO
           </button>
-          <button className="btn-mini" onClick={() => setConfirming("void")}>
+          <button className="btn-mini" onClick={() => setStep("void")}>
             Void &amp; refund
           </button>
         </div>
+      ) : (
+        <>
+          <p className="resolve-q">
+            {step === "void" ? (
+              <>
+                Cancel this market as ambiguous? Every open position is refunded
+                what the trader still has in it, and it can never resolve.
+              </>
+            ) : (
+              <>
+                Pay $1 per <b>{step.toUpperCase()}</b> share and close this market? This can&apos;t be undone.
+              </>
+            )}
+          </p>
+          <div className="resolve-btns">
+            <button
+              className={`btn-mini ${step === "void" ? "no" : "yes"}`}
+              onClick={() => void confirm(step)}
+            >
+              {step === "void" ? "Confirm cancel" : `Confirm ${step.toUpperCase()}`}
+            </button>
+            <button className="btn-mini" onClick={() => setStep("choose")}>
+              {step === "void" ? "Keep market" : "Cancel"}
+            </button>
+          </div>
+        </>
       )}
     </div>
   );

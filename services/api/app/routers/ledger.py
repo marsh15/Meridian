@@ -6,12 +6,12 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.amm import price_yes
 from app.config import settings
 from app.db import get_session
 from app.deps import require_user
 from app.ledger import reconcile
 from app.ratelimit import aggregate_limit, reconcile_limit
+from app.views import yes_price_cents
 
 router = APIRouter(prefix="/api")
 
@@ -38,6 +38,13 @@ def realized_pnl(cash: int, minted: int, open_cost: int) -> int:
     """What the trader made on shares already sold or settled. Money sitting
     in open positions is spent but not lost, so its cost is added back."""
     return cash - minted + open_cost
+
+
+def position_price_cents(p) -> int:
+    """What one share of this position is worth now. A NO share is worth
+    the other side of the book, not the YES price."""
+    yes = yes_price_cents(p)
+    return yes if p["side"] == "yes" else 100 - yes
 
 
 @router.get("/ledger/reconcile")
@@ -155,10 +162,7 @@ async def portfolio(
 
     out = []
     for p in positions:
-        if p["status"] == "resolved":
-            price = 100 if p["outcome"] == "yes" else 0
-        else:
-            price = round(price_yes(p["q_yes"], p["q_no"]) * 100)
+        price = position_price_cents(p)
         value = round(float(p["shares"]) * price)
         out.append({
             "slug": p["slug"], "question": p["question"], "ticker": p["ticker"],

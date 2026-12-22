@@ -39,6 +39,12 @@ export const isNetworkError = (err: unknown): boolean =>
 export const isNotFound = (err: unknown): boolean =>
   err instanceof ApiError && err.status === 404;
 
+/* A free-tier host sleeps when idle and takes up to a minute to wake, so
+   queries ride out network errors and 5xx (~1+2+4+8+8 s). Asking again
+   can't change a 4xx or an answer that failed to parse. */
+export const shouldRetry = (failures: number, err: unknown): boolean =>
+  failures < 5 && (isNetworkError(err) || (err instanceof ApiError && err.status >= 500));
+
 /* A signed-in call came back 401: the session ended server-side. AuthContext
    listens, so every screen reacts the same way. */
 export const SESSION_EXPIRED_EVENT = "meridian:session-expired";

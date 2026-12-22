@@ -1,4 +1,4 @@
-import type { MarketCardData, Tick } from "@meridian/contracts";
+import type { MarketCardData, MarketDetail, Tick } from "@meridian/contracts";
 
 /* Same rule as GET /api/markets?q=: every word must appear in the question,
    ticker or category. Local and server results must agree, because the grid
@@ -13,6 +13,13 @@ export function matchesQuery(
     .split(/\s+/)
     .filter(Boolean)
     .every((t) => hay.includes(t));
+}
+
+/* the ["market", slug] query holds the response, so the tick belongs one
+   level down: spread at the top it is written where nothing reads it */
+export function patchDetail(res: { market: MarketDetail }, t: Tick): { market: MarketDetail } {
+  if (res.market.slug !== t.slug) return res;
+  return { market: { ...res.market, price: t.price, status: t.status, outcome: t.outcome } };
 }
 
 export function patchCard(m: MarketCardData, t: Tick): MarketCardData {

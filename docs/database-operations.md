@@ -102,7 +102,7 @@ database clock. Migration `m0012` indexes each purge's predicate.
 | `sessions` | until `expires_at` (30 days after sign-in) | `SESSION_MAX_AGE` | an expired session is rejected anyway |
 | `intel_artifacts` | 30 days | `INTEL_ARTIFACT_RETENTION_DAYS` (30) | only rows younger than `INTEL_CACHE_HOURS` (12 h) are ever read; the purge never cuts into that window |
 | `intel_usage` | 2 days | fixed | AI limits look back one day at most |
-| `idempotency_keys` | 7 days | `IDEMPOTENCY_RETENTION_HOURS` (168, minimum 24) | the web client creates a fresh key per order click and keeps it only in memory, so a retry arrives within seconds; a key older than the window is treated as a new order |
+| `idempotency_keys` | 7 days | `IDEMPOTENCY_RETENTION_HOURS` (168, minimum 24) | the web client reuses the key of an unanswered order for ten minutes at most; a key older than the window is treated as a new order |
 | `outbox_events` (published) | 7 days | `OUTBOX_RETENTION_DAYS` | the relay is done with them; lifecycle events are kept forever ([deploy.md](deploy.md)) |
 | `outbox_events` (never published) | kept | `OUTBOX_UNPUBLISHED_RETENTION_DAYS` (0 = off) | deletion is permanent; enable only if no relay will ever need them. The API logs the table's size hourly ([performance.md](performance.md#outbox-growth-on-render)) |
 
@@ -119,6 +119,12 @@ migration replays each affected position's trades and stores the right cost.
 Apply it **before** the new release starts: the lifecycle sweep can cancel
 an overdue market within a minute, and refunds are paid from that number.
 Refunds already paid are not changed.
+
+`m0016` adds database checks: market status and outcome must agree, and cash,
+shares and cost can't be negative. It holds no lock while it reads the
+tables. If a stored row already breaks a rule, the migration stops and names
+the constraint; fix that row and run it again. Older code runs
+unchanged against it. Apply it after `m0015`, which repairs costs.
 
 Live is expected to be at `m0009`. Confirm with `check` first. The pending
 revisions differ in what they demand of the running code:

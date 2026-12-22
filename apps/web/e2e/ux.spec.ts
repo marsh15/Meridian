@@ -18,7 +18,8 @@ async function newUser(page: Page) {
 
 async function openMarket(page: Page) {
   const { markets } = await (await page.request.get("/api/markets")).json();
-  return markets.find((m: { status: string }) => m.status === "open") as {
+  // the oldest: a seeded one, never a market another spec is about to resolve
+  return markets.findLast((m: { status: string }) => m.status === "open") as {
     slug: string;
     question: string;
     category: string;
@@ -116,7 +117,7 @@ test("an order that got no answer is retried without filling twice", async ({ pa
     await route.abort("connectionreset");
   });
   await page.getByRole("button", { name: "Buy Yes", exact: true }).click();
-  await expect(page.getByRole("status")).toContainText("won't fill it twice");
+  await expect(page.getByRole("status")).toContainText("can't fill twice");
   await page.unroute("**/orders");
   await page.getByRole("button", { name: "Buy Yes", exact: true }).click();
   await expect(page.getByRole("status")).toContainText(/Bought [\d.]+ YES/);

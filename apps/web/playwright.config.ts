@@ -1,5 +1,10 @@
 import { defineConfig, devices } from "@playwright/test";
 
+// With DATABASE_URL set (CI), the tests boot scripts/e2e-stack.sh on that
+// disposable database and its own ports; otherwise the full local dev stack.
+const light = !!process.env.DATABASE_URL;
+const port = light ? (process.env.E2E_WEB_PORT ?? "3101") : "3001";
+
 export default defineConfig({
   testDir: "e2e",
   fullyParallel: false,
@@ -21,7 +26,7 @@ export default defineConfig({
     { name: "webkit", use: { ...devices["Desktop Safari"] } },
   ],
   use: {
-    baseURL: "http://localhost:3001",
+    baseURL: `http://localhost:${port}`,
     actionTimeout: 15_000,
     navigationTimeout: 30_000,
     trace: "retain-on-failure",
@@ -32,8 +37,8 @@ export default defineConfig({
     // `next dev` compiled each route on its first request, which pushed
     // early steps past their timeouts. The readiness URL goes through the
     // /api/* rewrite, so it only turns green once the API is up as well.
-    command: "MERIDIAN_WEB=prod make -C ../.. dev",
-    url: "http://localhost:3001/api/health",
+    command: light ? "../../scripts/e2e-stack.sh" : "MERIDIAN_WEB=prod make -C ../.. dev",
+    url: `http://localhost:${port}/api/health`,
     reuseExistingServer: !process.env.CI,
     timeout: 480_000,
   },

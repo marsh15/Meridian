@@ -25,13 +25,19 @@ export function isTypingGuard(e: KeyboardEvent): boolean {
   );
 }
 
-/* "mod+k", "/", "b", "shift+s", "escape" — e.key lowercased, with the
-   platform modifier normalized to "mod" */
-function comboFor(e: KeyboardEvent): string {
+/* "mod+k", "/", "b", "shift+s", "escape": e.key lowercased, with the
+   platform modifier normalized to "mod". The other modifiers are named too,
+   so Alt+B or Ctrl+B on a Mac isn't taken for a plain "b". Shift counts for
+   letters only: with symbols it is already part of e.key. */
+export function comboFor(e: KeyboardEvent): string {
   const key = e.key.toLowerCase();
   const parts: string[] = [];
-  if (isMacPlatform() ? e.metaKey : e.ctrlKey) parts.push("mod");
-  if (e.shiftKey && key.length === 1) parts.push("shift");
+  const mac = isMacPlatform();
+  if (mac ? e.metaKey : e.ctrlKey) parts.push("mod");
+  if (mac && e.ctrlKey) parts.push("ctrl");
+  if (!mac && e.metaKey) parts.push("meta");
+  if (e.altKey) parts.push("alt");
+  if (e.shiftKey && /^[a-z]$/.test(key)) parts.push("shift");
   parts.push(key);
   return parts.join("+");
 }
@@ -39,11 +45,6 @@ function comboFor(e: KeyboardEvent): string {
 /* both dialog kinds: role="dialog" panels and the native <dialog> */
 export function isDialogOpen(): boolean {
   return document.querySelector('[role="dialog"], dialog[open]') !== null;
-}
-
-/* Alt, or the modifier that isn't "mod" here: the browser's or OS's combo */
-function isForeignCombo(e: KeyboardEvent): boolean {
-  return e.altKey || (isMacPlatform() ? e.ctrlKey : e.metaKey);
 }
 
 export function useHotkeys(
@@ -59,7 +60,7 @@ export function useHotkeys(
   useEffect(() => {
     if (!enabled) return;
     function onKey(e: KeyboardEvent) {
-      if (isTypingGuard(e) || isForeignCombo(e)) return;
+      if (isTypingGuard(e)) return;
       const handler = mapRef.current[comboFor(e)];
       /* an open dialog owns the keyboard: taking Escape here would stop a
          native <dialog> from closing */

@@ -55,7 +55,7 @@ the same code minus Kafka, Temporal, and Redis.
 | Cache/limits | Redis: hot-market cache, fixed-window rate limits, SSE fan-out; rate limits fall back to per-process counters |
 | Intelligence | Market briefs + move explanations: keyless retrieval (news RSS, Wikipedia) → lexical rerank → any OpenAI-compatible LLM (Ollama locally) → cited, validated structure ([ADR 0010](docs/adr/0010-intelligence-layer.md)) |
 | Observability | OTel → collector → Prometheus · Tempo · Grafana (order-pipeline dashboard) + k6 load profile |
-| Tests | pytest (API) · Vitest (AMM mirror vs Python fixtures) · Playwright (creator and trader signup → trade → resolve; run locally) |
+| Tests | pytest (API) · Vitest (AMM mirror vs Python fixtures) · Playwright (creator and trader signup → trade → resolve; CI and local) |
 
 Decisions are recorded in [docs/adr/](docs/adr/); the phased target
 architecture (Kafka, Temporal, ledger, charts, AI layer) is in
@@ -116,10 +116,11 @@ application, DLQ policy) is [docs/failure-model.md](docs/failure-model.md).
 
 CI (`.github/workflows/ci.yml`) runs on every push to `main` and on pull
 requests: API ruff + pytest against Postgres, web tsc + Vitest + the
-production build, and a Docker build of the deploy image (no push). The
-Kafka pipeline test skips itself in CI because no broker runs there, and
-the Playwright e2e is a local check (`make test-e2e`), since it needs the
-full compose stack.
+production build, the Playwright specs in Chromium against the deployed
+profile (`scripts/e2e-stack.sh`: Postgres only), and a Docker build of the
+deploy image that is then booted and checked (`scripts/image-smoke.sh`, no
+push). The Kafka pipeline test skips itself in CI because no broker runs
+there.
 
 ## Performance
 

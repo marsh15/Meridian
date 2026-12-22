@@ -115,10 +115,11 @@ async def signup(
             row = (
                 await session.execute(
                     text(
-                        "INSERT INTO users (email, password_hash, display_name) "
-                        "VALUES (:e, :p, :n) RETURNING id, email, display_name, balance_cents"
+                        "INSERT INTO users (email, password_hash, display_name, balance_cents) "
+                        "VALUES (:e, :p, :n, :b) RETURNING id, email, display_name, balance_cents"
                     ),
-                    {"e": email, "p": password_hash, "n": name},
+                    {"e": email, "p": password_hash, "n": name,
+                     "b": settings.start_balance_cents},
                 )
             ).first()
         except IntegrityError as err:
@@ -297,12 +298,4 @@ async def reset_account(
             await ledger.post_burn(session, user["id"], -delta, "account reset")
     if positions:
         await invalidate_markets_cache()
-    row = (
-        await session.execute(
-            text("SELECT id, email, display_name, balance_cents FROM users WHERE id = :id"),
-            {"id": user["id"]},
-        )
-    ).first()
-    u = row._mapping
-    return {"user": {"id": u["id"], "email": u["email"], "displayName": u["display_name"],
-                     "balanceCents": int(u["balance_cents"])}}
+    return {"user": user_payload({**user, "balance_cents": target})}

@@ -164,6 +164,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /* fills and settlements change the balance server-side; sync it without
      refetching the whole session */
   const setBalanceCents = useCallback((balanceCents: number) => {
+    revision.current++; // a session read already on its way is older than this
     setUser((u) => (u ? { ...u, balanceCents } : u));
   }, []);
 

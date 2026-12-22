@@ -99,6 +99,60 @@ jobs:
       - name: Production build
         run: pnpm --filter meridian-web build
 
+  e2e:
+    name: e2e — Playwright on the deployed profile
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+        env:
+          POSTGRES_USER: meridian
+          POSTGRES_PASSWORD: meridian
+          POSTGRES_DB: meridian
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U meridian"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      # makes playwright.config.ts boot scripts/e2e-stack.sh
+      DATABASE_URL: postgresql+asyncpg://meridian:meridian@localhost:5432/meridian
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium
+        run: pnpm --filter meridian-web exec playwright install --with-deps chromium
+
+      - name: Browser tests
+        run: pnpm --filter meridian-web test:e2e
+
+      - name: Keep traces of failed tests
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-traces
+          path: apps/web/test-results
+          retention-days: 7
+
   docker:
     name: docker — image build (no push)
     runs-on: ubuntu-latest
@@ -133,3 +187,8 @@ jobs:
             done
             test -w /srv/web/apps/web/.next/cache
           '
+
+      # the same image, migrations and entrypoint a deploy uses, against an
+      # empty database: catches what a successful build can't
+      - name: Smoke-test the image
+        run: ./scripts/image-smoke.sh meridian:ci
