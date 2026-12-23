@@ -163,17 +163,22 @@ Order:
    ```
    `profiles` fetches every leaderboard trader's public profile (read-only
    HTTP) and fails if any does not resolve.
-4. **Release, and migrate when it asks for it.** Merge, and watch the Render
-   log. The old release keeps serving during the build. The new one then
-   starts, finds the old schema and waits
-   ([`schema_gate.py`](../services/api/app/schema_gate.py)), logging
-   `WAITING for migrations`. Run
-   `(cd services/api && uv run alembic upgrade head)`: it takes seconds, and
-   the new release carries on by itself. Between the two, signed-in requests
+4. **Release, then migrate while it waits.** First check in Render that
+   `DB_POOL_SIZE=5` and `DB_MAX_OVERFLOW=2` are set: a service that isn't
+   managed by the Blueprint doesn't read them from `render.yaml`, and old and
+   new release together must stay under Aiven's 20 connections. Merge, and
+   watch the deploy. The new container starts, logs `waiting for migrations`
+   and doesn't serve, so Render keeps the old release running. Now run
+   ```sh
+   (cd services/api && uv run alembic upgrade head)
+   ```
+   Within seconds the new release sees the schema, starts serving and takes
+   over. Only then does its lifecycle sweep run, so `m0015` is always in place
+   before a refund is paid. In between, for about a minute, signed-in requests
    to the old release fail (it looks for `sessions.token`); anonymous pages
-   keep working. Don't leave it waiting: Render gives up on a deploy that
-   doesn't answer within 15 minutes and keeps the old release. Deploy again
-   if that happens.
+   keep working. If the migration fails, nothing has gone live: fix it and run
+   it again. Render gives up on a deploy that isn't healthy after 15 minutes;
+   then start it again with Manual Deploy.
 5. **Verify:** `check` (revision is head, nothing pending or missing, ledger
    balanced), `profiles`, and the site from the outside, reading only and then
    with two test accounts:
@@ -198,13 +203,23 @@ Rollback, or revert the commit), then repeat the health and streaming checks.
 **Application across `m0011`:** the previous release cannot run on
 `token_hash`. Roll the database back first, then the code:
 
-```sh
-(cd services/api && uv run alembic downgrade m0010)   # drops m0012's indexes, reverts m0011
-```
+1. `backup`, then `verify-restore`. The downgrade drops the tables and columns
+   added since: market reports, which markets are hidden, the error log, AI
+   usage counts, and the checks from `m0016`.
+2. The previous release doesn't know about hidden markets and would show them
+   again. Blank them first; the backup keeps the original text:
+   ```sql
+   UPDATE markets SET question = 'This market was removed', description = '',
+          resolution_rules = '' WHERE hidden_at IS NOT NULL;
+   ```
+3. ```sh
+   (cd services/api && uv run alembic downgrade m0010)
+   ```
+4. Roll the release back in Render.
 
-then roll the release back. Downgrading `m0011` deletes every session (a hash
-cannot be turned back into a token): everyone signs in again. Nothing else is
-lost.
+Downgrading `m0011` also deletes every session (a hash cannot be turned back
+into a token): everyone signs in again. Users, trades, balances and the ledger
+are not touched.
 
 **`m0010`:** `downgrade m0009` only drops the unique index; renamed accounts
 keep their new names. Restoring the original names requires the pre-migration

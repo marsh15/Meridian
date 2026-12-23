@@ -85,10 +85,10 @@ In order:
 Database upgrades on later deploys follow
 [database-operations.md](database-operations.md): check, back up and
 verify the backup restores, then migrate in the order that runbook gives.
-`m0010` is safe to apply while the current release runs; `m0011` changes the
-session table the code reads, so it is applied the moment the matching
-release goes live, and rolling the application back across it means
-downgrading first (everyone signs in again). `m0010` renames duplicate
+A release that starts before its migrations waits for them without serving,
+so the old release keeps answering until they are applied. Rolling the
+application back across `m0011` means downgrading first: everyone signs in
+again, and reports and hidden markets are lost. `m0010` renames duplicate
 display names; downgrading does not restore them, only the backup does.
 Do not re-run step 3 against a live database that serves an older release:
 it migrates straight to head.

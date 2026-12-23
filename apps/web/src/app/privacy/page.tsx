@@ -34,8 +34,8 @@ export default function Privacy() {
           it sooner.
         </li>
         <li>
-          <b>In your browser only:</b> display settings, and for a few minutes the details of an
-          order that hasn&apos;t been answered, so it can&apos;t fill twice.
+          <b>In your browser only:</b> display settings and, until you close the tab, the details of
+          any order that hasn&apos;t been answered, so it can&apos;t fill twice.
         </li>
       </ul>
       <p>
@@ -59,6 +59,11 @@ export default function Privacy() {
         <li>
           Your IP address is also used to stop repeated sign-in attempts. Meridian doesn&apos;t
           save it to the database, but the hosting company may keep its own request logs.
+        </li>
+        <li>
+          Meridian&apos;s own log on Render notes each request&apos;s kind of page, result and
+          time taken, and what went wrong if it failed. It leaves out who asked, and Render deletes
+          it after 7 days.
         </li>
         <li>
           If a page breaks, your browser reports the kind of page and the type of error. The report

@@ -58,7 +58,7 @@ async def _market_snapshot(slug: str) -> dict | None:
                 await session.execute(
                     text(
                         "SELECT slug, event_seq, q_yes, q_no, status, outcome, closes_at "
-                        "FROM markets WHERE slug = :slug"
+                        "FROM markets WHERE slug = :slug AND hidden_at IS NULL"
                     ),
                     {"slug": slug},
                 )
@@ -189,7 +189,8 @@ async def stream_market(slug: str) -> StreamingResponse:
     # transaction) until the stream ends — minutes per viewer — and ~15
     # concurrent viewers would exhaust the pool for the whole API.
     async with SessionFactory() as session:
-        exists = await session.execute(text("SELECT 1 FROM markets WHERE slug = :s"), {"s": slug})
+        exists = await session.execute(
+            text("SELECT 1 FROM markets WHERE slug = :s AND hidden_at IS NULL"), {"s": slug})
         if exists.first() is None:
             raise HTTPException(404, "Market not found.")
     return LimitedStream(_tick_stream(slug), media_type="text/event-stream", headers=HEADERS)

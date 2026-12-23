@@ -81,10 +81,15 @@ export function useMarketsStream(enabled = true) {
   const qc = useQueryClient();
   useEffect(() => {
     if (!enabled) return;
+    const refetch = () => {
+      qc.invalidateQueries({ queryKey: ["markets"] });
+      qc.invalidateQueries({ queryKey: ["categories"] });
+    };
     return subscribeStream(
       "/api/stream",
       (e) =>
         onTick(e, (t) => {
+          if (t.hidden) return refetch(); // gone from the lists, not repriced
           const patch = (page: MarketsPage): MarketsPage => ({
             ...page,
             markets: page.markets.map((m) => patchCard(m, t)),
@@ -98,10 +103,7 @@ export function useMarketsStream(enabled = true) {
       {
         // this stream has no snapshot: whatever ticked while it was down is
         // only in the database
-        onResync: () => {
-          qc.invalidateQueries({ queryKey: ["markets"] });
-          qc.invalidateQueries({ queryKey: ["categories"] });
-        },
+        onResync: refetch,
       },
     );
   }, [enabled, qc]);

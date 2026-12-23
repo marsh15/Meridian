@@ -15,9 +15,14 @@ docker run -d --name "$id-db" --network "$id" -e POSTGRES_USER=meridian -e POSTG
 # over TCP: the image's first-run init server listens on the socket only
 for _ in $(seq 60); do docker exec "$id-db" pg_isready -q -h 127.0.0.1 -U meridian && break; sleep 1; done
 
-docker run --rm --network "$id" "${db[@]}" -w /srv/api --entrypoint .venv/bin/alembic "$image" upgrade head
 docker run -d --name "$id" --network "$id" -p 127.0.0.1::3000 "${db[@]}" "$image" >/dev/null
 url="http://$(docker port "$id" 3000/tcp | head -1)"
+# started before its migrations, as in a first deploy: it waits, without serving
+waiting() { case "$(docker logs "$id" 2>&1)" in *"waiting for migrations"*) ;; *) return 1 ;; esac; }
+for _ in $(seq 60); do waiting && break; sleep 1; done
+waiting || { echo "smoke: did not wait for migrations" >&2; exit 1; }
+if curl -fsS -m 5 -o /dev/null "$url/api/health" 2>/dev/null; then echo "smoke: served before migrations" >&2; exit 1; fi
+docker run --rm --network "$id" "${db[@]}" -w /srv/api --entrypoint .venv/bin/alembic "$image" upgrade head
 for _ in $(seq 60); do curl -fsS -o /dev/null "$url/api/health" 2>/dev/null && break; sleep 1; done
 
 curl -fsS "$url/api/health"; echo

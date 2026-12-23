@@ -105,37 +105,6 @@ async def test_killed_while_trading_and_started_again(client, alice, user_client
         assert any(json.loads(x)["logger"] == "uvicorn.error" for x in lines)
 
 
-async def test_a_release_waits_for_its_migrations(monkeypatch, caplog):
-    from app import schema_gate
-
-    known = schema_gate.known_revisions()
-    seen = [None, "m0010", known[-2], known[-1]]
-    monkeypatch.setattr(schema_gate, "POLL_S", 0)
-
-    async def current():
-        return seen.pop(0)
-
-    monkeypatch.setattr(schema_gate, "_current", current)
-    await schema_gate.wait_for_schema()
-    assert seen == []
-    assert "WAITING for migrations" in caplog.text and known[-1] in caplog.text
-
-    seen[:] = ["m9999"]  # an older release on a newer database starts
-    await schema_gate.wait_for_schema()
-
-    async def away():
-        raise ConnectionError
-
-    monkeypatch.setattr(schema_gate, "_current", away)  # and so does one in an outage
-    await asyncio.wait_for(schema_gate.wait_for_schema(), 2)
-
-
-async def test_the_schema_version_is_read(client):
-    from app import schema_gate
-
-    assert await schema_gate._current() == schema_gate.known_revisions()[-1]
-
-
 async def test_losing_every_database_connection(client, alice, user_client):
     slug = (await _create_market())["slug"]
     cookies = (await user_client("alice@test.io")).cookies

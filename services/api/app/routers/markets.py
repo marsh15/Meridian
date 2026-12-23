@@ -36,6 +36,7 @@ from app.redis import (
     cache_set_json,
     invalidate_markets_cache,
 )
+from app.schema_gate import missing_migration
 from app.views import decimal_shares, market_card, market_view, select_market
 
 logger = logging.getLogger(__name__)
@@ -258,7 +259,8 @@ async def _load_categories(session: AsyncSession) -> dict:
     ).mappings().all()
     ids = [i for c in totals for i in c["top_ids"]]
     rows = (await session.execute(
-        select_market(" WHERE m.id = ANY(CAST(:ids AS int[]))"), {"ids": ids}
+        select_market(" WHERE m.id = ANY(CAST(:ids AS int[])) AND m.hidden_at IS NULL"),
+        {"ids": ids},
     )).mappings().all()
     cards = dict(zip((m["id"] for m in rows), await _market_cards(session, rows), strict=True))
     payload = {
@@ -729,7 +731,9 @@ async def place_order(
                 text("SELECT * FROM markets WHERE slug = :slug FOR UPDATE"), {"slug": slug}
             )
         ).first()
-        if row is None:
+        # hidden counts as missing even for a retry: the stored answer
+        # carries the market's text
+        if row is None or row.hidden_at is not None:
             raise HTTPException(404, "Market not found.")
         m = row._mapping
         # A market's author sets the resolution rules and resolves it — they
@@ -737,6 +741,16 @@ async def place_order(
         # call). Checked before the idempotency insert so no key is consumed.
         if m["creator_id"] is not None and m["creator_id"] == user["id"]:
             raise HTTPException(403, "You created this market, so you can't trade on it.")
+
+        # The user before the key: inserting the key takes a shared lock on
+        # its user, and two orders on different markets that both hold one
+        # would deadlock when each asks for the exclusive lock.
+        u = (
+            await session.execute(
+                text("SELECT * FROM users WHERE id = :id FOR UPDATE"), {"id": user["id"]}
+            )
+        ).one()._mapping
+        balance = int(u["balance_cents"])
 
         # Idempotency replay first — before the status checks. Retries
         # cluster exactly around market close/resolution, and a replayed
@@ -770,14 +784,6 @@ async def place_order(
             raise HTTPException(400, "This market was cancelled and refunded. No more trading.")
         if m["status"] != "open" or m["closes_at"] < datetime.now(UTC):
             raise HTTPException(400, "This market has closed. Awaiting resolution.")
-
-        urow = (
-            await session.execute(
-                text("SELECT * FROM users WHERE id = :id FOR UPDATE"), {"id": user["id"]}
-            )
-        ).first()
-        u = urow._mapping
-        balance = int(u["balance_cents"])
 
         if action == "buy":
             raw = body.dollarsCents
@@ -963,6 +969,10 @@ async def resolve_market(
     if m["status"] == "cancelled":
         raise HTTPException(400, "Market was cancelled and refunded.")
 
+    # give the connection back: settlement opens its own, and enough requests
+    # holding one while waiting for a second would starve each other
+    await session.rollback()
+
     # settlement is durable execution (ADR 0008): the workflow owns
     # resolution → settlement → payout → notify. "inline" mode runs the
     # identical functions in-process for tests without a worker.
@@ -1026,6 +1036,7 @@ async def cancel_market_route(
 
     from app.market_lifecycle import LifecycleError, cancel_market
 
+    await session.rollback()  # as in resolve_market
     try:
         return await cancel_market(m["id"], "creator")
     except LifecycleError as err:
@@ -1049,13 +1060,17 @@ async def report_market(
     """Ask an operator to look at a market (docs/market-lifecycle.md). One
     report per person and market: a second one changes nothing."""
     async with session.begin():
-        m = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
-        if m is None:
+        # locked, so hiding it waits and then closes this report too
+        market_id = (await session.execute(
+            text("SELECT id FROM markets WHERE slug = :s AND hidden_at IS NULL FOR SHARE"),
+            {"s": slug},
+        )).scalar_one_or_none()
+        if market_id is None:
             raise HTTPException(404, "Market not found.")
         await session.execute(
             text("INSERT INTO market_reports (market_id, user_id, reason, details) "
                  "VALUES (:m, :u, :r, :d) ON CONFLICT (market_id, user_id) DO NOTHING"),
-            {"m": m["id"], "u": user["id"], "r": body.reason, "d": body.details.strip()},
+            {"m": market_id, "u": user["id"], "r": body.reason, "d": body.details.strip()},
         )
     return {"ok": True}
 
@@ -1063,9 +1078,11 @@ async def report_market(
 @router.get("/health")
 async def health(session: AsyncSession = Depends(get_session)) -> dict:
     try:
-        await session.execute(text("SELECT 1"))
-        return {"ok": True}
+        behind = await missing_migration(session)
     except Exception as err:
         # nothing about the driver reaches the client; the traceback is logged
         logger.exception("health check: database unreachable")
         raise HTTPException(500, "unhealthy: database unreachable") from err
+    if behind is not None:
+        raise HTTPException(503, "unhealthy: waiting for a database migration")
+    return {"ok": True}

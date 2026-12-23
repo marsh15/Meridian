@@ -187,3 +187,37 @@ async def test_settling_cancelling_and_trading_at_once_ends_one_way(client, alic
     await _assert_books({})
     await a.aclose()
     await b.aclose()
+
+
+async def test_one_trader_ordering_on_two_markets_at_once_never_deadlocks(
+        client, alice, user_client):
+    ca = await user_client("alice@test.io")
+    slugs = [(await _market())[1] for _ in range(2)]
+    for n in range(10):
+        answers = await asyncio.gather(*(
+            ca.post(f"/api/markets/{slug}/orders",
+                    json={"side": "yes", "action": "buy", "dollarsCents": 100},
+                    headers={"Idempotency-Key": f"{slug}-{n}"}) for slug in slugs))
+        assert [r.status_code for r in answers] == [200, 200], [r.text for r in answers]
+
+
+async def test_more_settlements_at_once_than_connections(client, monkeypatch):
+    """Each request must give its connection back before settling, or a full
+    pool of them waits for itself."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app import db, deps, market_lifecycle
+    from tests.conftest import TEST_DSN
+
+    slugs = [(await _market())[1] for _ in range(6)]
+    small = create_async_engine(TEST_DSN, pool_size=2, max_overflow=0, pool_timeout=5)
+    factory = async_sessionmaker(small, expire_on_commit=False)
+    for module in (db, deps, market_lifecycle):
+        monkeypatch.setattr(module, "SessionFactory", factory)
+    try:
+        answers = await asyncio.gather(*(
+            creator_post(f"/api/markets/{slug}/{'cancel' if i % 2 else 'resolve'}",
+                         json={"outcome": "yes"}) for i, slug in enumerate(slugs)))
+    finally:
+        await small.dispose()
+    assert [r.status_code for r in answers] == [200] * 6, [r.text for r in answers]

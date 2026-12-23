@@ -15,6 +15,8 @@ engine = create_async_engine(
     pool_pre_ping=True,
     pool_recycle=300,
     connect_args={"timeout": 15},
+    # a failed query is logged with its traceback: keep emails and names out
+    hide_parameters=True,
 )
 SessionFactory = async_sessionmaker(engine, expire_on_commit=False)
 

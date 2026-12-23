@@ -265,8 +265,11 @@ async def cmd_check() -> int:
             inventory = await schema_inventory(conn)
     finally:
         await conn.close()
-    report["ledger"] = {k: v for k, v in (await ledger_proof(t)).items()
-                        if k in ("balanced", "entryCount", "userProjectionMatches")}
+    proof = await ledger_proof(t)
+    # the details name accounts by id only, and only when something is wrong
+    shown = ("balanced", "entryCount", "userProjectionMatches") + (
+        () if proof["balanced"] else ("unbalancedTransactions", "projectionMismatches"))
+    report["ledger"] = {k: proof[k] for k in shown}
 
     ref_dsn = os.environ.get("REFERENCE_DATABASE_URL")
     if ref_dsn:
@@ -345,6 +348,7 @@ async def cmd_backup() -> int:
     manifest = {
         "createdAt": datetime.now(UTC).isoformat(),
         "source": t.describe(),
+        "local": t.is_local,
         "serverMajor": server_major,
         "pgDumpMajor": tool_major(pg_dump),
         "revision": rev,
@@ -440,8 +444,9 @@ BACKUP_MAX_AGE = timedelta(days=7)
 
 
 async def cmd_backups() -> int:
-    """Is there a recent backup that is intact and known to restore? Reads
-    local files only."""
+    """Is there a recent backup of the live database that is intact and known
+    to restore? Reads local files only. A dump of a database on this computer
+    is listed but proves nothing about the live one."""
     now, usable = datetime.now(UTC), []
     for path in sorted(BACKUPS.glob("meridian-*.json"), reverse=True):
         m = json.loads(path.read_text())
@@ -450,13 +455,14 @@ async def cmd_backups() -> int:
                  else "DAMAGED" if sha256(dump) != m["sha256"]
                  else "restore verified" if m.get("restoreVerifiedAt") else "never restored")
         print(f"{dump.name}\t{age.days}d {age.seconds // 3600}h old\t{m['revision']}\t"
-              f"{m['bytes'] / 1e6:.1f} MB\t{state}")
-        if state == "restore verified":
+              f"{m['bytes'] / 1e6:.1f} MB\t{state}\t{m['source']}")
+        if state == "restore verified" and m.get("local") is False:
             usable.append(age)
     if usable and min(usable) <= BACKUP_MAX_AGE:
-        print("ok: a recent backup is known to restore")
+        print("ok: a recent backup of a remote database is known to restore")
         return 0
-    print(f"NOT COVERED: no backup from the last {BACKUP_MAX_AGE.days} days is known to restore. "
+    print(f"NOT COVERED: no backup from the last {BACKUP_MAX_AGE.days} days "
+          "of a remote database is known to restore. "
           "Run backup, then verify-restore.")
     return 1
 

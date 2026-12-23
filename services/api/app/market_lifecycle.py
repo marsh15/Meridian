@@ -22,9 +22,9 @@ from app.amm import price_yes
 from app.config import settings
 from app.db import SessionFactory
 from app.error_log import record_job_error
-from app.events import record_event
+from app.events import notify_tick, record_event
 from app.redis import invalidate_markets_cache
-from app.views import market_view, select_market
+from app.views import market_view, select_market, yes_price_cents
 
 log = logging.getLogger("meridian.lifecycle")
 
@@ -257,11 +257,19 @@ async def hide_market(market_id: int) -> None:
         if err.reason != "already_resolved":  # paid out: nothing left to refund
             raise
     async with SessionFactory() as session, session.begin():
-        await session.execute(
-            text("UPDATE markets SET hidden_at = COALESCE(hidden_at, now()) WHERE id = :id"),
+        m = (await session.execute(
+            text("UPDATE markets SET hidden_at = COALESCE(hidden_at, now()), "
+                 "event_seq = event_seq + 1 WHERE id = :id "
+                 "RETURNING slug, event_seq, status, outcome, q_yes, q_no"),
             {"id": market_id},
-        )
+        )).one()
         await close_reports(session, market_id)
+        # open pages drop it now instead of at their next visit
+        await notify_tick(session, {
+            "type": "tick", "slug": m.slug, "seq": m.event_seq,
+            "price": yes_price_cents(m._mapping), "status": m.status,
+            "outcome": m.outcome, "hidden": True,
+        })
     await invalidate_markets_cache()
 
 

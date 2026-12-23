@@ -25,13 +25,15 @@ from app.error_log import BROWSER, save
 from app.intel.usage import used
 from app.ledger import reconcile
 from app.ratelimit import aggregate_limit, client_error_limit
-from app.request_log import ai_traffic, traffic
+from app.request_log import model_calls, traffic
 
 log = logging.getLogger("meridian.status")
 router = APIRouter(prefix="/api")
 
 # reconciliation reads the whole ledger, so visitors share one answer
 STATUS_TTL_S = 60.0
+FAILED_TTL_S = 10.0
+COMPUTE_TIMEOUT_S = 25.0
 # the sweep runs every minute; this late means it is stuck, not slow
 LATE = timedelta(minutes=15)
 ERROR_WINDOW = timedelta(hours=1)
@@ -92,7 +94,7 @@ async def compute_status() -> dict:
         )).one()
         room = await database_room(session)
         ai = await used(session) if settings.llm_configured else {"day": 0}
-    web, model = traffic(), ai_traffic()
+    web, model = traffic(), model_calls()
     size_limit = settings.database_size_limit_mb * 1_000_000
     checks = {
         "ledger": books["balanced"],
@@ -125,7 +127,14 @@ async def status(response: Response) -> dict:
     global _memo
     async with _lock:
         if _memo is None or monotonic() >= _memo[0]:
-            _memo = (monotonic() + STATUS_TTL_S, await compute_status())
+            try:
+                async with asyncio.timeout(COMPUTE_TIMEOUT_S):
+                    payload, ttl = await compute_status(), STATUS_TTL_S
+            except Exception:
+                # shared too, or every caller in the queue would try again
+                log.exception("status could not be computed")
+                payload, ttl = {"ok": False, "checks": {"status": "failing"}}, FAILED_TTL_S
+            _memo = (monotonic() + ttl, payload)
         payload = _memo[1]
     if not payload["ok"]:
         response.status_code = 503

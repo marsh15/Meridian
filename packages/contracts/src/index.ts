@@ -296,6 +296,8 @@ export const TickSchema = z.object({
   price: z.number(),
   status: z.string(),
   outcome: z.string().nullable(),
+  /* the operator just took this market off the site */
+  hidden: z.boolean().optional(),
 });
 
 // ------------------------------ write paths ---------------------------------

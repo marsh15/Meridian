@@ -22,6 +22,7 @@ the command line. See docs/market-lifecycle.md.
 
 import argparse
 import asyncio
+import secrets
 import sys
 from datetime import UTC, datetime, timedelta
 
@@ -98,26 +99,42 @@ async def _dismiss(slug: str) -> None:
 async def _forget(user_id: int) -> None:
     """Remove who an account belongs to and close it. The trades stay, under
     a neutral name: other people's results depend on them."""
-    name = f"Deleted trader {user_id}"
     async with SessionFactory() as session, session.begin():
         old = (await session.execute(
-            text("SELECT display_name FROM users WHERE id = :id AND NOT is_house FOR UPDATE"),
+            text("SELECT 1 FROM users WHERE id = :id AND NOT is_house FOR UPDATE"),
             {"id": user_id},
         )).scalar_one_or_none()
         if old is None:
             raise SystemExit(f"no trader with id {user_id}")
+        # anyone may already call themselves "Deleted trader 7"
+        name = base = f"Deleted trader {user_id}"
+        while (await session.execute(
+            text("SELECT 1 FROM users WHERE lower(display_name) = lower(:n) AND id <> :id"),
+            {"n": name, "id": user_id},
+        )).first():
+            name = f"{base}-{secrets.token_hex(2)}"
+        # Events name the trader but not the account, and names have changed
+        # hands (m0010). A fill and its event share one transaction, so the
+        # same market and the same instant is the same trade.
+        theirs = ("SELECT o.id FROM outbox_events o JOIN trades t ON t.created_at = o.created_at "
+                  "JOIN markets m ON m.id = t.market_id AND o.aggregate = 'market:' || m.slug "
+                  "WHERE t.user_id = :id AND o.event_type = 'TradeExecuted'")
         for sql in (
             "UPDATE users SET email = 'deleted-' || id || '@invalid', display_name = :name, "
             "password_hash = 'deleted' WHERE id = :id",
             "DELETE FROM sessions WHERE user_id = :id",
             "DELETE FROM idempotency_keys WHERE user_id = :id",
             "UPDATE market_reports SET details = '' WHERE user_id = :id",
-            "UPDATE trade_facts SET trader = :name WHERE trader = :old",
+            f"UPDATE trade_facts SET trader = :name WHERE outbox_id IN ({theirs})",
             "UPDATE outbox_events SET payload = "
             "jsonb_set(payload, '{trader}', to_jsonb(CAST(:name AS text))) "
-            "WHERE payload->>'trader' = :old",
+            f"WHERE id IN ({theirs})",
+            # answers kept for other people's order retries name the creator
+            "UPDATE idempotency_keys SET response = "
+            "jsonb_set(response, '{market,creatorName}', to_jsonb(CAST(:name AS text))) "
+            "WHERE response->'market'->>'creatorId' = CAST(CAST(:id AS int) AS text)",
         ):
-            params = {"id": user_id, "name": name, "old": old}
+            params = {"id": user_id, "name": name}
             await session.execute(
                 text(sql), {k: v for k, v in params.items() if f":{k}" in sql})
     print(f"removed the identity of trader {user_id}")

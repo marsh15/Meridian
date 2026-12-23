@@ -150,7 +150,9 @@ async def test_ai_budget_and_a_refusing_provider(client, alice, monkeypatch):
     assert await _failing(client) == {"ai"}
     monkeypatch.setattr(settings, "intel_global_per_day", 100)
     assert await _failing(client) == set()
-    _served(3, "/api/markets/{slug}/explain", code=503, method="POST")
+    _served(4, "/api/markets/{slug}/brief", method="POST")  # cached: never asked the provider
+    for _ in range(3):
+        request_log.note_model_call(ok=False)
     # not `responses`: the exchange itself is fine
     assert await _failing(client) == {"ai"}
 
@@ -224,3 +226,25 @@ async def test_the_hourly_summary_names_the_slow_and_the_broken(caplog):
     line = caplog.records[-1].getMessage()
     assert "requests=22 failed=2" in line
     assert "GET /api/leaderboard 900ms" in line and "failing=GET /api/leaderboard 2x" in line
+
+
+async def test_a_status_that_cannot_be_computed_says_so_once(client, monkeypatch):
+    calls = 0
+
+    async def broken():
+        nonlocal calls
+        calls += 1
+        raise OSError("db.internal")
+
+    monkeypatch.setattr(status, "compute_status", broken)
+    for _ in range(3):  # the answer is shared, or a queue of callers would each retry
+        r = await client.get("/api/status")
+        assert (r.status_code, r.json()) == (503, {"ok": False, "checks": {"status": "failing"}})
+    assert calls == 1
+
+
+async def test_a_rejected_value_is_not_logged(client, caplog):
+    with caplog.at_level("WARNING"):
+        r = await client.get("/api/users/private%00name")
+    assert r.status_code == 400
+    assert "GET /api/users/{name}" in caplog.text and "private" not in caplog.text

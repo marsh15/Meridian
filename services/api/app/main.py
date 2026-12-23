@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import logging
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
@@ -10,7 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError
 
 from app.config import settings
-from app.error_log import record_error
+from app.error_log import record_error, route_of
 from app.fanout import tick_hub
 from app.http_security import DEFAULTS, SecurityHeadersMiddleware
 from app.market_lifecycle import lifecycle_loop
@@ -18,20 +19,27 @@ from app.redis import close_redis
 from app.request_log import RequestLogMiddleware, request_id, setup_logging
 from app.retention import retention_loop
 from app.routers import auth, intel, ledger, markets, status, stream, users
-from app.schema_gate import wait_for_schema
+from app.schema_gate import wait_for_migration
 from app.telemetry import setup_telemetry
+
+
+async def _once_migrated(loop: Callable[[], Awaitable[None]]) -> None:
+    await wait_for_migration()
+    await loop()
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    await wait_for_schema()
+    # nothing listens until this returns (deploy/entrypoint.sh)
+    await wait_for_migration(give_up_on_outage=True)
     # one pg LISTEN → Redis PUBLISH bridge per process; SSE clients
     # subscribe to Redis instead of holding Postgres connections (ADR 0009)
     await tick_hub.start()
     # sessions, AI artifacts, idempotency keys and (when enabled) the
     # published outbox are bounded even with no relay or worker (Render)
     # due markets close and abandoned ones are refunded without a worker
-    tasks = [asyncio.create_task(retention_loop()), asyncio.create_task(lifecycle_loop())]
+    tasks = [asyncio.create_task(_once_migrated(loop))
+             for loop in (retention_loop, lifecycle_loop)]
     try:
         yield
     finally:
@@ -96,7 +104,7 @@ async def http_error(_request: Request, exc: HTTPException) -> JSONResponse:
 async def server_error(request: Request, exc: Exception) -> JSONResponse:
     # Runs in Starlette's outermost error middleware: tracebacks, SQL and
     # driver messages go to the log only, never to the client.
-    log.error("unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
+    log.error("unhandled error on %s", route_of(request), exc_info=exc)
     await record_error(request, exc)
     return JSONResponse(
         status_code=500, content={"error": "Internal server error."},
@@ -114,7 +122,8 @@ _BAD_VALUE = {"22000", "22003", "22021", "22P02", "22P05"}
 async def database_error(request: Request, exc: DBAPIError) -> JSONResponse:
     """One rule for every route instead of a check per parameter."""
     if getattr(exc.orig, "sqlstate", None) in _BAD_VALUE:
-        log.warning("rejected value on %s %s: %s", request.method, request.url.path, exc.orig)
+        # not the driver's message: it quotes the value
+        log.warning("rejected value on %s: SQLSTATE %s", route_of(request), exc.orig.sqlstate)
         return JSONResponse(status_code=400, content={"error": "Invalid request."})
     raise exc
 

@@ -83,8 +83,10 @@ Any signed-in reader can report a market, once each. The daily run of the
 "Live site" workflow fails, and so emails the owner, while a report waits. An operator either
 dismisses the reports or hides the market. Hiding cancels the market first if
 it hasn't resolved, so holders get their money back; the database refuses to
-hide one that is still live. The page then answers 404 and the market leaves
-lists, search, categories and profiles.
+hide one that is still live. The API then answers 404, its page says
+"Market not found", and the market leaves lists, search, categories and
+profiles. Open pages follow at once; category totals and link previews are
+cached and can lag by up to half a minute.
 
 ## Deploying this policy to an existing database
 

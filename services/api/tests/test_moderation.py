@@ -1,5 +1,7 @@
 """Reports, hidden markets, the error log and /api/status."""
 
+import asyncio
+
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -80,6 +82,9 @@ async def test_hiding_refunds_holders_and_leaves_every_page(
                       json={"side": "yes", "action": "buy", "dollarsCents": 5000})
     assert r.status_code == 200, r.text
     await _report(ca, slug)
+    order = {"json": {"side": "yes", "action": "buy", "dollarsCents": 1000},
+             "headers": {"Idempotency-Key": "sent-before"}}
+    assert (await ca.post(f"/api/markets/{slug}/orders", **order)).status_code == 200
 
     for _ in range(2):  # safe to repeat
         assert await run_admin("hide", slug) == 0
@@ -88,6 +93,9 @@ async def test_hiding_refunds_holders_and_leaves_every_page(
     assert await _balance(ca) == before
     await _assert_books_balanced(ca)
     assert (await client.get(f"/api/markets/{slug}")).status_code == 404
+    async with asyncio.timeout(10):  # an open stream would never end
+        assert (await client.get(f"/api/markets/{slug}/stream")).status_code == 404
+    assert (await ca.post(f"/api/markets/{slug}/orders", **order)).status_code == 404
     assert (await _report(ca, slug)).status_code == 404
     assert (await client.get("/api/markets")).json()["markets"] == []
     assert (await client.get("/api/markets", params={"q": "cancellation"})).json()["markets"] == []
@@ -164,3 +172,63 @@ async def test_forget_removes_the_person_and_keeps_the_books(
     assert await _scalar(
         "SELECT COUNT(*) FROM outbox_events WHERE payload::text LIKE '%Alice%'") == 0
     assert (await client.get("/api/status")).json()["checks"]["ledger"] == "ok"
+
+
+async def test_forget_reaches_other_peoples_stored_answers_and_nobody_elses_history(
+        client, alice, bob, user_client, run_admin):
+    ca, cb = await user_client("alice@test.io"), await user_client("bob@test.io")
+    r = await ca.post("/api/markets", json={
+        "question": "Will the creator be forgotten everywhere?", "category": "Tech",
+        "closesAt": "2090-01-01", "initialYes": 50})
+    slug = r.json()["market"]["slug"]
+    order = {"json": {"side": "yes", "action": "buy", "dollarsCents": 1000},
+             "headers": {"Idempotency-Key": "k1"}}
+    first = await cb.post(f"/api/markets/{slug}/orders", **order)
+    assert first.json()["market"]["creatorName"] == "Alice"
+    # two people have been called Alice, and the replacement name is taken
+    async with engine.begin() as conn:
+        await conn.execute(text("UPDATE outbox_events SET payload = "
+                                "jsonb_set(payload, '{trader}', '\"Alice\"') "
+                                "WHERE event_type = 'TradeExecuted'"))
+        await conn.execute(text("UPDATE users SET display_name = :n WHERE id = :b"),
+                           {"n": f"Deleted trader {alice['id']}", "b": bob["id"]})
+    assert await run_admin("forget", str(alice["id"])) == 0
+
+    again = (await cb.post(f"/api/markets/{slug}/orders", **order)).json()
+    assert again["fill"] == first.json()["fill"]
+    assert again["market"]["creatorName"].startswith(f"Deleted trader {alice['id']}-")
+    # Bob's trade, whatever the event called him
+    assert await _scalar("SELECT payload->>'trader' FROM outbox_events "
+                         "WHERE event_type = 'TradeExecuted'") == "Alice"
+
+
+async def test_hiding_tells_open_pages(client, monkeypatch):
+    from app import market_lifecycle
+
+    ticks = []
+
+    async def notify(_tx, tick, *_a):
+        ticks.append(tick)
+
+    monkeypatch.setattr(market_lifecycle, "notify_tick", notify)
+    slug = (await _create_market())["slug"]
+    market_id = await _scalar("SELECT id FROM markets WHERE slug = :s", s=slug)
+    await market_lifecycle.settle_market(market_id, "yes")  # no cancellation to announce it
+    await market_lifecycle.hide_market(market_id)
+    assert [(t["slug"], t["price"], t["hidden"]) for t in ticks] == [(slug, 100, True)]
+
+
+async def test_a_report_cannot_slip_in_behind_a_hide(client, alice, user_client):
+    from app.market_lifecycle import cancel_market
+
+    slug = (await _create_market())["slug"]
+    ca = await user_client("alice@test.io")
+    await cancel_market(await _scalar("SELECT id FROM markets WHERE slug = :s", s=slug), "operator")
+    async with engine.begin() as conn:
+        await conn.execute(text("UPDATE markets SET hidden_at = now() WHERE slug = :s"),
+                           {"s": slug})
+        report = asyncio.create_task(_report(ca, slug))
+        await asyncio.sleep(0.5)
+        assert not report.done()  # it waits for the hide to commit
+    assert (await report).status_code == 404
+    assert await _scalar("SELECT COUNT(*) FROM market_reports") == 0

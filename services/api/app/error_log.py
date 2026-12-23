@@ -28,9 +28,13 @@ _last: dict[tuple[str, str], float] = {}
 BROWSER = "browser "
 
 
+def route_of(request: Request) -> str:
+    """The route pattern. A real address can carry a trader's name."""
+    return f"{request.method} {getattr(request.scope.get('route'), 'path', 'unmatched')}"
+
+
 async def record_error(request: Request, exc: Exception) -> None:
-    route = getattr(request.scope.get("route"), "path", "unmatched")
-    await save(f"{request.method} {route}", type(exc).__name__)
+    await save(route_of(request), type(exc).__name__)
 
 
 async def record_job_error(job: str, exc: Exception) -> None:

@@ -42,6 +42,8 @@ them too.
      without a restart.
    - `certificate verify failed`: the CA file or `PGSSLROOTCERT` is wrong
      ([deploy.md](deploy.md#one-time-setup)).
+   - `waiting for migrations`: the new release is up but the database is
+     older. Apply the pending migrations; it starts serving by itself.
    - `column … does not exist`: code and schema don't match. Apply the
      pending migrations, or roll the release back
      ([order](database-operations.md#recovery-and-rollback)).
@@ -73,8 +75,10 @@ and restarts its database, on every pull request.
 Stop trading first: suspend the service in Render. Every further trade makes
 the cause harder to find.
 
-1. `scripts/db-ops.py backup`, so the evidence is kept.
-2. Sign in and open `/api/ledger/reconcile`, or run `scripts/db-ops.py check`.
+1. `uv run --project services/api python scripts/db-ops.py backup`, so the
+   evidence is kept.
+2. `uv run --project services/api python scripts/db-ops.py check` works while
+   the service is suspended. When the books don't balance its `ledger` part has:
    `unbalancedTransactions` names transactions; `projectionMismatches` names
    accounts whose balance differs from their ledger entries.
 3. The ledger is the record and the balance is derived from it. The database
@@ -101,7 +105,8 @@ the cause harder to find.
   30 MB per 100,000. `OUTBOX_UNPUBLISHED_RETENTION_DAYS` deletes old ones,
   permanently ([deploy.md](deploy.md)). Aiven makes a full database read-only.
 - **Connections.** One release holds up to `DB_POOL_SIZE + DB_MAX_OVERFLOW + 1`,
-  and a deploy briefly runs two. More than that comes from elsewhere: an open
+  and a deploy briefly runs two. `render.yaml` sets both to fit Aiven's 20;
+  a service that isn't managed by the Blueprint needs them set by hand. More than that comes from elsewhere: an open
   `psql`, a local server pointed at production.
 
 ## AI trouble
@@ -134,9 +139,13 @@ The free database plan is not known to keep restorable backups, so make your
 own, weekly and before every migration:
 
 ```sh
+export RESTORE_DATABASE_URL=postgresql://meridian@127.0.0.1:5434/meridian_restore_check
 uv run --project services/api python scripts/db-ops.py backup
 uv run --project services/api python scripts/db-ops.py verify-restore backups/<name>.dump
 uv run --project services/api python scripts/db-ops.py backups   # covered or not?
 ```
+
+`RESTORE_DATABASE_URL` is a scratch database on your own computer; it is
+dropped and recreated. `backups` counts only backups of a remote database.
 
 Restoring one is [described here](database-operations.md#recovery-and-rollback).

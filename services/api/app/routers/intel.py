@@ -25,6 +25,7 @@ from app.db import SessionFactory, get_session
 from app.deps import require_user
 from app.intel import briefs, explain, usage
 from app.intel.provider import LLMError, LLMNotConfigured, LLMTimeout, LLMUnavailable
+from app.request_log import note_model_call
 from app.routers.markets import CHART_RANGES, load_market
 
 log = logging.getLogger("meridian.intel")
@@ -88,9 +89,11 @@ async def _generate(
             ) from err
         except LLMError as err:
             metrics.intel_failures.add(1, {"kind": kind})
+            note_model_call(ok=False)
             if isinstance(err, LLMUnavailable):
                 await usage.release(slot)
             raise _map_llm_error(err) from err
+    note_model_call(ok=True)
     payload["generatedAt"] = _now_iso()
     return payload
 

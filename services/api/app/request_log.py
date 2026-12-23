@@ -50,6 +50,7 @@ class Hit(NamedTuple):
 
 
 _hits: deque[Hit] = deque(maxlen=20_000)
+_model_calls: deque[tuple[float, bool]] = deque(maxlen=1_000)
 
 
 def _asks_the_model(h: Hit) -> bool:
@@ -58,6 +59,7 @@ def _asks_the_model(h: Hit) -> bool:
 
 def reset_traffic() -> None:
     _hits.clear()
+    _model_calls.clear()
 
 
 def recent() -> list[Hit]:
@@ -78,10 +80,16 @@ def traffic() -> dict[str, float]:
             "p95Ms": round(p95([h.ms for h in hits]))}
 
 
-def ai_traffic() -> dict[str, int]:
-    """Briefs and explanations asked for in the last hour."""
-    hits = [h for h in recent() if _asks_the_model(h)]
-    return {"requests": len(hits), "failed": sum(h.status >= 500 for h in hits)}
+def note_model_call(ok: bool) -> None:
+    _model_calls.append((time.monotonic(), ok))
+
+
+def model_calls() -> dict[str, int]:
+    """The last hour's real attempts. Requests would mislead: a cached brief
+    or a refused one never reached the provider."""
+    cutoff = time.monotonic() - WINDOW_S
+    calls = [ok for at, ok in _model_calls if at >= cutoff]
+    return {"requests": len(calls), "failed": calls.count(False)}
 
 
 def log_traffic() -> None:
