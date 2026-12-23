@@ -6,6 +6,7 @@ Run from the repo root with the API's environment:
     uv run --project services/api python scripts/db-ops.py check
     uv run --project services/api python scripts/db-ops.py backup
     uv run --project services/api python scripts/db-ops.py verify-restore backups/<name>.dump
+    uv run --project services/api python scripts/db-ops.py backups
     uv run --project services/api python scripts/db-ops.py profiles https://<app>.onrender.com
 
 The database URI comes from DATABASE_URL or a hidden prompt, never from an
@@ -33,7 +34,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
@@ -425,7 +426,39 @@ async def cmd_verify_restore(dump_arg: str) -> int:
     ok = all(result[k] for k in ("revisionMatches", "rowCountsMatch", "schemaMatches",
                                  "ledgerBalanced"))
     print("restore verified" if ok else "RESTORE VERIFICATION FAILED")
+    if ok:
+        manifest["restoreVerifiedAt"] = datetime.now(UTC).isoformat()
+        manifest_path = dump.with_suffix(".json")
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     return 0 if ok else 1
+
+
+# ---------------------------- backup inventory ------------------------------
+
+# The free database plan promises no backups of its own: this is all there is.
+BACKUP_MAX_AGE = timedelta(days=7)
+
+
+async def cmd_backups() -> int:
+    """Is there a recent backup that is intact and known to restore? Reads
+    local files only."""
+    now, usable = datetime.now(UTC), []
+    for path in sorted(BACKUPS.glob("meridian-*.json"), reverse=True):
+        m = json.loads(path.read_text())
+        dump, age = path.with_suffix(".dump"), now - datetime.fromisoformat(m["createdAt"])
+        state = ("MISSING" if not dump.exists()
+                 else "DAMAGED" if sha256(dump) != m["sha256"]
+                 else "restore verified" if m.get("restoreVerifiedAt") else "never restored")
+        print(f"{dump.name}\t{age.days}d {age.seconds // 3600}h old\t{m['revision']}\t"
+              f"{m['bytes'] / 1e6:.1f} MB\t{state}")
+        if state == "restore verified":
+            usable.append(age)
+    if usable and min(usable) <= BACKUP_MAX_AGE:
+        print("ok: a recent backup is known to restore")
+        return 0
+    print(f"NOT COVERED: no backup from the last {BACKUP_MAX_AGE.days} days is known to restore. "
+          "Run backup, then verify-restore.")
+    return 1
 
 
 # ------------------------------ live profiles -------------------------------
@@ -464,6 +497,7 @@ def main() -> None:
     commands = {
         ("check",): cmd_check,
         ("backup",): cmd_backup,
+        ("backups",): cmd_backups,
     }
     if tuple(args) in commands:
         sys.exit(asyncio.run(commands[tuple(args)]()))

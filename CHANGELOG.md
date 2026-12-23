@@ -34,7 +34,12 @@ The first complete version of Meridian, a prediction market on play money.
   settled market without a result.
 - Backups are checked by restoring them. The live site is watched every half
   hour: that it answers, that the books balance, that markets close on time
-  and that nothing crashed.
+  and that nothing crashed. It also warns when answers get slow, the database
+  fills up or the AI budget runs low.
+- Every request can be traced by an id, and a page that breaks for a visitor
+  is reported without saying who they are.
+- Killing the server in the middle of trading is tested: nothing is lost and
+  no order fills twice. A runbook covers what to do when something fails.
 
 **Upgrading** needs a backup and migrations `m0010` to `m0017`, in the order
 [docs/database-operations.md](docs/database-operations.md) gives.

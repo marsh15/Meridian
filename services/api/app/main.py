@@ -15,6 +15,7 @@ from app.fanout import tick_hub
 from app.http_security import DEFAULTS, SecurityHeadersMiddleware
 from app.market_lifecycle import lifecycle_loop
 from app.redis import close_redis
+from app.request_log import RequestLogMiddleware, request_id, setup_logging
 from app.retention import retention_loop
 from app.routers import auth, intel, ledger, markets, status, stream, users
 from app.telemetry import setup_telemetry
@@ -40,11 +41,7 @@ async def lifespan(_app: FastAPI):
         await close_redis()
 
 
-# uvicorn configures only its own loggers; without this, every INFO line of
-# ours (retention, lifecycle sweep, outbox health) is dropped, and the
-# service log is the only monitoring a deploy without a collector has
-logging.basicConfig(format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
-logging.getLogger("meridian").setLevel(logging.INFO)
+setup_logging()
 
 log = logging.getLogger("meridian.api")
 
@@ -71,8 +68,10 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type", "Idempotency-Key"],
-    expose_headers=["Retry-After"],
+    expose_headers=["Retry-After", "X-Request-ID"],
 )
+# added last, so it is the outermost and times all of the above
+app.add_middleware(RequestLogMiddleware)
 
 app.include_router(auth.router)
 app.include_router(markets.router)
@@ -98,7 +97,9 @@ async def server_error(request: Request, exc: Exception) -> JSONResponse:
     log.error("unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
     await record_error(request, exc)
     return JSONResponse(
-        status_code=500, content={"error": "Internal server error."}, headers=dict(DEFAULTS)
+        status_code=500, content={"error": "Internal server error."},
+        # sent past the request-log middleware, which adds this elsewhere
+        headers={**dict(DEFAULTS), "X-Request-ID": request_id.get()},
     )
 
 

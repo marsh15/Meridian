@@ -9,7 +9,7 @@ export const metadata = pageMeta(
 
 /* Every statement here describes the code. Change one, check the other:
    accounts and sessions in routers/auth.py, retention.py, prefs.ts,
-   orderKeys.ts and the font link in layout.tsx. */
+   orderKeys.ts, reportCrash.ts and the font link in layout.tsx. */
 export default function Privacy() {
   return (
     <main className="wrap page prose">
@@ -59,6 +59,11 @@ export default function Privacy() {
         <li>
           Your IP address is also used to stop repeated sign-in attempts. Meridian doesn&apos;t
           save it to the database, but the hosting company may keep its own request logs.
+        </li>
+        <li>
+          If a page breaks, your browser reports the kind of page and the type of error. The report
+          doesn&apos;t say who you are, which market it was or what you typed, and is deleted after
+          30 days.
         </li>
       </ul>
 

@@ -73,6 +73,13 @@ def _extract_json(content: str) -> dict[str, Any]:
     return data
 
 
+def _log_tokens(usage: Any) -> None:
+    """What a hosted model bills by. Not every endpoint reports it."""
+    if isinstance(usage, dict):
+        log.info("model call: model=%s tokens_in=%s tokens_out=%s", settings.llm_model,
+                 usage.get("prompt_tokens"), usage.get("completion_tokens"))
+
+
 async def chat_json(messages: list[dict[str, str]], *, max_tokens: int = 1400) -> dict:
     """messages → parsed JSON object. Raises an LLMError subclass.
 
@@ -125,7 +132,9 @@ async def _chat_json(messages: list[dict[str, str]], max_tokens: int) -> dict:
             if resp.status_code != 200:
                 raise LLMError(f"LLM returned {resp.status_code}: {resp.text[:200]}")
             try:
-                message = resp.json()["choices"][0]["message"]
+                answer = resp.json()
+                _log_tokens(answer.get("usage"))
+                message = answer["choices"][0]["message"]
                 content = message.get("content") or ""
                 # reasoning models (qwen3-style) can starve `content` while
                 # filling a separate reasoning field; it's still our best

@@ -11,6 +11,7 @@ import math
 
 from fastapi import HTTPException
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import metrics
 from app.config import settings
@@ -56,6 +57,14 @@ async def reserve(user_id: int, kind: str) -> int:
             text("INSERT INTO intel_usage (user_id, kind) VALUES (:u, :k) RETURNING id"),
             {"u": user_id, "k": kind},
         )).scalar_one()
+
+
+async def used(session: AsyncSession) -> dict[str, int]:
+    """Calls counted against the shared limits right now."""
+    row = (await session.execute(text(
+        "SELECT COUNT(*) FILTER (WHERE created_at > now() - interval '1 hour') AS hour, "
+        "COUNT(*) AS day FROM intel_usage WHERE created_at > now() - interval '1 day'"))).one()
+    return {"hour": row.hour, "day": row.day}
 
 
 async def release(usage_id: int) -> None:

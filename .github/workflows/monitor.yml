@@ -8,7 +8,7 @@ on:
     # half-hourly, not more: each call keeps the free host awake for 15
     # minutes, and its free hours are limited
     - cron: "7,37 * * * *"
-    # once a day: are reported markets waiting for a decision?
+    # once a day: did a page break for visitors, or a market get reported?
     - cron: "22 6 * * *"
   workflow_dispatch:
 
@@ -29,7 +29,7 @@ jobs:
       - name: The site answers
         # a sleeping free host needs up to a minute to wake
         run: curl -fsS --max-time 90 --retry 3 --retry-delay 10 --retry-all-errors "$SITE/api/health"
-      - name: Books balance, markets close on time, no recent crashes
+      - name: The exchange is doing its job
         run: |
           # after waking, the first sweep needs a moment to catch up, and the
           # answer is shared for a minute
@@ -39,7 +39,7 @@ jobs:
             echo "$code $(cat status.json)"
             [ "$code" = 200 ] && exit 0
           done
-          echo "::error::/api/status is failing. Run app.admin errors and see docs/market-lifecycle.md"
+          echo "::error::/api/status is failing. docs/runbook.md says what each check means"
           exit 1
 
   reports:
@@ -47,9 +47,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - name: No reported market is waiting
+      - name: No broken pages and no reported market waiting
         run: |
           curl -fsS --max-time 90 --retry 3 --retry-delay 10 --retry-all-errors "$SITE/api/health"
-          waiting=$(curl -sS --max-time 60 "$SITE/api/status" | jq -er .reportedMarkets)
-          echo "$waiting reported"
-          [ "$waiting" = 0 ] || { echo "::error::$waiting reported market(s). Run app.admin reports"; exit 1; }
+          curl -sS --max-time 60 -o status.json "$SITE/api/status"
+          waiting=$(jq -er .reportedMarkets status.json)
+          broken=$(jq -er .browserErrors status.json)
+          echo "$waiting reported, $broken broken pages"
+          [ "$waiting" = 0 ] || echo "::error::$waiting reported market(s). Run app.admin reports"
+          [ "$broken" = 0 ] || echo "::error::$broken page(s) broke for visitors. Run app.admin errors"
+          [ "$waiting$broken" = 00 ]

@@ -36,5 +36,15 @@ services:
       # default). Change it if the service URL changes.
       - key: CORS_ORIGINS
         value: https://meridian-8j09.onrender.com
+      # Aiven's free plan allows 20 connections, a few of them reserved. Two
+      # releases run side by side during a deploy: 2 x (5 + 2 + 1) = 16.
+      - key: DB_POOL_SIZE
+        value: "5"
+      - key: DB_MAX_OVERFLOW
+        value: "2"
+      - key: DATABASE_SIZE_LIMIT_MB
+        value: "1000"       # Aiven free plan; /api/status alerts at 80%
+      - key: LOG_FORMAT
+        value: json         # the free plan keeps no request log but ours
       - key: EXPOSE_API_DOCS
         value: "false"      # no public schema or Swagger UI

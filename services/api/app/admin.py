@@ -13,6 +13,7 @@ as the API, so state, ledger postings and events are identical:
     python -m app.admin errors
     python -m app.admin forget <user id>
     python -m app.admin outbox
+    python -m app.admin room
     python -m app.admin intel-check
 
 The database comes from DATABASE_URL (and its TLS settings), never from
@@ -30,6 +31,7 @@ from app.config import settings
 from app.db import SessionFactory, engine
 from app.intel.provider import LLMError, chat_json
 from app.intel.retrieval import news_search, wiki_background
+from app.intel.usage import used
 from app.market_lifecycle import (
     LifecycleError,
     cancel_market,
@@ -38,6 +40,7 @@ from app.market_lifecycle import (
     settle_market,
 )
 from app.outbox_cleanup import outbox_health
+from app.routers.status import database_room
 
 
 async def _market_id(slug: str) -> int:
@@ -132,6 +135,18 @@ async def _errors() -> None:
         print(f"{r['last']:%Y-%m-%d %H:%M} UTC\t{r['n']}x\t{r['route']}\t{r['error']}")
 
 
+async def _room() -> None:
+    """What the plans allow and how much of it is in use."""
+    async with SessionFactory() as session:
+        db, ai = await database_room(session), await used(session)
+    limit = settings.database_size_limit_mb
+    print(f"storage\t{db['bytes'] / 1e6:.0f} MB of {f'{limit} MB' if limit else 'no set limit'}")
+    print(f"connections\t{db['connections']} of {db['maxConnections']}")
+    print(f"AI calls\t{ai['hour']} of {settings.intel_global_per_hour} this hour, "
+          f"{ai['day']} of {settings.intel_global_per_day} today"
+          f"{'' if settings.llm_configured else ' (AI is off)'}")
+
+
 async def _intel_check() -> int:
     """Each provider once, for real. Costs one very short model call."""
     ok = True
@@ -170,8 +185,9 @@ async def _main(argv: list[str]) -> int:
     dis.add_argument("slug")
     forget = sub.add_parser("forget", help="remove an account's email, name and sign-in")
     forget.add_argument("user_id", type=int)
-    sub.add_parser("errors", help="unhandled errors of the last 30 days")
+    sub.add_parser("errors", help="crashes, failed jobs and broken pages, 30 days")
     sub.add_parser("outbox", help="size of the event outbox and the database")
+    sub.add_parser("room", help="storage, connections and AI calls against their limits")
     sub.add_parser("intel-check", help="reach the news, Wikipedia and model providers")
     args = parser.parse_args(argv)
 
@@ -192,6 +208,8 @@ async def _main(argv: list[str]) -> int:
             await _forget(args.user_id)
         elif args.cmd == "errors":
             await _errors()
+        elif args.cmd == "room":
+            await _room()
         elif args.cmd == "intel-check":
             return await _intel_check()
         elif args.cmd == "outbox":

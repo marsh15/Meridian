@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import Link from "next/link";
 import { useOnline } from "@/components/ConnectionStatus";
+import { reportCrash } from "@/lib/reportCrash";
 
 /* The page's own code didn't load (connection lost on the way, or a deploy
    replaced the files this tab knew) or crashed. Without this Next shows a
@@ -32,6 +33,11 @@ export default function PageError({ error }: { error: Error & { digest?: string 
   useEffect(() => {
     if (loadFailure && online && mayReload()) window.location.reload();
   }, [loadFailure, online]);
+
+  /* a dropped connection or a new deploy is not a bug; anything else is */
+  useEffect(() => {
+    if (!loadFailure) reportCrash(error);
+  }, [loadFailure, error]);
 
   return (
     <main className="wrap notfound">

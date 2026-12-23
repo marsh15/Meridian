@@ -128,17 +128,16 @@ journal entries are retained on an application rollback.
 GitHub every half hour, and GitHub emails the repository owner when a run
 fails. It needs no account or secret.
 
-| check | fails when |
-|---|---|
-| `/api/health` | the site, the API or the database doesn't answer |
-| `/api/status` → `ledger` | a transaction doesn't balance, or a balance differs from the ledger |
-| `/api/status` → `marketClosing` | a market is 15 minutes late to close or to be refunded |
-| `/api/status` → `errors` | the API crashed on a request in the last hour |
-| reports (daily) | a reported market is waiting for a decision |
+- every half hour: `/api/health` (the site, the API and the database answer)
+  and `/api/status` (the books balance, markets close on time, nothing
+  crashed, answers are quick, the database and the AI budget have room)
+- once a day: no reported market is waiting, and no page broke for visitors
 
+The [runbook](runbook.md) says what each check means and what to do.
 `/api/status` answers 503 when a check fails, so any other uptime monitor can
 watch it too. `python -m app.admin errors` lists what crashed; the traceback
-is in the Render log. Errors inside the visitor's browser are not collected.
+is in the Render log, one JSON object per line, with a `requestId` that also
+reaches the visitor as `X-Request-ID`.
 GitHub can start runs late, and it pauses schedules after 60 days without a
 commit. Between runs the free host still goes to sleep.
 

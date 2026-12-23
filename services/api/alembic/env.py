@@ -11,7 +11,8 @@ from app.models import Base
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # the default switches off every logger that already exists in the process
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # ConfigParser interpolates `%` — a password containing one (URL-encoded
 # chars like %40) would raise; double it so it round-trips literally

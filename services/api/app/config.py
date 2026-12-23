@@ -1,3 +1,4 @@
+from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import field_validator
@@ -45,6 +46,16 @@ class Settings(BaseSettings):
         if v.startswith("postgresql://"):
             v = "postgresql+asyncpg://" + v[len("postgresql://"):]
         return _normalize_ssl_params(v)
+
+    # Connections this process may hold, plus one for live prices. Two
+    # releases overlap during a deploy, so twice the sum must fit the server's
+    # limit (Aiven's free plan: 20, a few of them reserved).
+    db_pool_size: int = 10
+    db_max_overflow: int = 5
+    # what the plan includes; /api/status alerts at 80%. 0 = no limit.
+    database_size_limit_mb: int = 0
+    # "json": one object per line, for a log service that can filter fields
+    log_format: Literal["text", "json"] = "text"
 
     session_cookie: str = "meridian_session"
     session_max_age: int = 60 * 60 * 24 * 30

@@ -122,6 +122,12 @@ async def reset_limit(user: dict = Depends(require_user)) -> dict:
     return user
 
 
+async def client_error_limit(request: Request) -> None:
+    """Crash reports need no account: few per visitor, and few in total."""
+    await _enforce("client-errors", _client_ip(request), 5, 3600)
+    await _enforce("client-errors", "everyone", 100, 3600)
+
+
 async def aggregate_limit(request: Request) -> None:
     """One shared IP budget for expensive uncached reads."""
     await _enforce("aggregates", _client_ip(request), settings.aggregate_reads_per_minute, 60)

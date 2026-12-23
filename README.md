@@ -246,7 +246,7 @@ Dockerfile         single-container production image (Next standalone + API)
 
 ## Production
 
-Deploying: [docs/deploy.md](docs/deploy.md). The primary profile is
+Deploying: [docs/deploy.md](docs/deploy.md). When something breaks: [docs/runbook.md](docs/runbook.md). The primary profile is
 Render + Aiven: one Docker web service runs Next (standalone) + the API
 behind the same origin, with Postgres on Aiven's free plan; `render.yaml`
 is the Blueprint, and the repo also has the image and an

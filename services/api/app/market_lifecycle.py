@@ -21,6 +21,7 @@ from app import ledger
 from app.amm import price_yes
 from app.config import settings
 from app.db import SessionFactory
+from app.error_log import record_job_error
 from app.events import record_event
 from app.redis import invalidate_markets_cache
 from app.views import market_view, select_market
@@ -307,10 +308,11 @@ async def sweep_once(now: datetime | None = None) -> dict[str, int]:
         except LifecycleError:
             # resolved between the scan and the lock — nothing to do
             pass
-        except Exception:
+        except Exception as err:
             # one market must not keep every later one from closing: the scan
             # is ordered, so it would be first again on every sweep
             log.exception("lifecycle sweep: market %s failed; continuing", market_id)
+            await record_job_error(f"close or refund market {market_id}", err)
     return {"closed": closed, "cancelled": cancelled}
 
 
@@ -322,6 +324,7 @@ async def lifecycle_loop() -> None:
             done = await sweep_once()
             if any(done.values()):
                 log.info("lifecycle sweep %s", done)
-        except Exception:
+        except Exception as err:
             log.exception("lifecycle sweep failed; retrying next interval")
+            await record_job_error("lifecycle sweep", err)
         await asyncio.sleep(interval)

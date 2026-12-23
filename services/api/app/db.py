@@ -7,8 +7,8 @@ from app.config import settings
 
 engine = create_async_engine(
     settings.database_url,
-    pool_size=10,
-    max_overflow=5,
+    pool_size=settings.db_pool_size,
+    max_overflow=settings.db_max_overflow,
     # managed Postgres (Aiven free tier) drops idle connections and can be
     # briefly unreachable while it wakes: test a connection before handing it
     # out, retire old ones, and fail fast instead of hanging a request

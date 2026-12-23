@@ -21,6 +21,9 @@ trap 'exit 143' TERM
 
 (cd services/api && uv run --locked alembic upgrade head && uv run --locked python -m app.seed)
 pnpm --filter meridian-web build
+# profile titles cached from the last run's database, where the same ids were
+# other people
+rm -rf apps/web/.next/cache/fetch-cache
 
 (cd services/api && exec uv run --locked uvicorn app.main:app --no-proxy-headers --port "$API_PORT") &
 pids+=($!)

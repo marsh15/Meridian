@@ -113,7 +113,8 @@ system intact; that boundary held.
       in the order [database-operations.md](database-operations.md) gives.
 - [ ] Release: walk through signup, a two-user trade and a settlement live,
       then check `/api/status`.
-- [x] Operations: uptime, error and settlement alerts ([deploy.md](deploy.md#monitoring)).
+- [x] Operations: uptime, errors, speed, settlement, storage and AI alerts, one
+      log line per request, restart tests, and a [runbook](runbook.md).
 - [ ] Operations: rehearse one restore from a live backup.
 - [x] Public pages: how it works, privacy, contact.
 - [x] Moderation: report, hide and dismiss ([market-lifecycle.md](market-lifecycle.md)).

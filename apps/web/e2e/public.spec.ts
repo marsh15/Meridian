@@ -37,3 +37,19 @@ test("a signed-in reader can report a market; a visitor is asked to sign in", as
   await expect(page.getByText("Report sent. Thank you.")).toBeVisible();
   await expect(dialog).toBeHidden();
 });
+
+test("a page that breaks is reported without saying whose it was", async ({ page }) => {
+  await page.addInitScript(() => {
+    const format = Number.prototype.toLocaleString;
+    // every page that shows money or a count uses it
+    Number.prototype.toLocaleString = function (...args) {
+      if (location.pathname.startsWith("/market/")) throw new RangeError(`secret ${location.pathname}`);
+      return format.apply(this, args as []);
+    };
+  });
+  const report = page.waitForRequest("**/api/client-errors");
+  await page.goto("/market/btc-150k-2026");
+  expect((await report).postDataJSON()).toEqual({ page: "market", error: "RangeError" });
+  expect((await (await report).response())?.status()).toBe(200);
+  await expect(page.getByRole("heading", { name: "Something went wrong here" })).toBeVisible();
+});

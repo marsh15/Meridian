@@ -67,9 +67,10 @@ uv run --project services/api python scripts/db-ops.py backup
   disk, never in a shared drive or chat, and delete old dumps once a newer one
   has been verified.
 
-Take one before every migration and before any manual data fix. Aiven keeps
-its own service backups as well; check the retention your plan offers in the
-Aiven console. Those are restored through Aiven, not with this tool.
+Take one before every migration and before any manual data fix. Aiven's
+[backup policy](https://aiven.io/docs/products/postgresql/concepts/pg-backups)
+lists 2 days of retention on the smallest paid plan and doesn't name the free
+one: look under Backups in the Aiven console, and don't count on it. Those are restored through Aiven, not with this tool.
 
 ### Verifying a backup restores
 
@@ -85,7 +86,14 @@ The target must be a `localhost` database whose name starts with
 dump's SHA-256 against the manifest, restores with `pg_restore
 --exit-on-error`, then requires the same revision, identical row counts
 (sessions: zero), an identical schema fingerprint and a balanced ledger.
-Drop the scratch database afterwards.
+Drop the scratch database afterwards. The result is noted in the manifest, and
+
+```sh
+uv run --project services/api python scripts/db-ops.py backups
+```
+
+lists every backup with its age and state, and fails unless one from the last
+7 days is intact and has been restored successfully.
 
 ## Retention
 

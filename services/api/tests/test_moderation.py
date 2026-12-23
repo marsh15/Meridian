@@ -121,7 +121,8 @@ async def test_status_names_what_is_failing(client, alice):
     bad = await client.get("/api/status")
     assert bad.status_code == 503
     assert bad.json()["checks"] == {
-        "ledger": "failing", "marketClosing": "failing", "errors": "ok"}
+        "ledger": "failing", "marketClosing": "failing", "errors": "ok", "responses": "ok",
+        "speed": "ok", "databaseRoom": "ok", "ai": "ok"}
 
 
 async def test_unhandled_errors_are_recorded_without_request_data(

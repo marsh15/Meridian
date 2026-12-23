@@ -29,6 +29,22 @@ RESYNC = '{"type":"resync"}'
 LOCAL_PROBE_S = 30.0
 
 
+async def _hold(conn: asyncpg.Connection, probe_s: float) -> None:
+    """Keep a LISTEN connection until it is gone, then raise. A server that
+    restarts closes it and is noticed at once; a half-dead TCP path (NAT
+    timeout, no FIN) never says anything, so that is what the probe is for."""
+    dropped = asyncio.Event()
+    conn.add_termination_listener(lambda _c: dropped.set())
+    while True:
+        try:
+            async with asyncio.timeout(probe_s):
+                await dropped.wait()
+        except TimeoutError:
+            await conn.execute("SELECT 1")
+        else:
+            raise ConnectionError("the database closed the listener connection")
+
+
 class TickHub:
     """Process-wide pg LISTEN → Redis PUBLISH bridge."""
 
@@ -151,10 +167,7 @@ class TickHub:
                 await conn.add_listener("market_ticks", on_notify)
                 self._local_ready.set()
                 backoff = 1.0
-                # probe so a half-dead TCP path surfaces as a reconnect
-                while True:
-                    await asyncio.sleep(LOCAL_PROBE_S)
-                    await conn.execute("SELECT 1")
+                await _hold(conn, LOCAL_PROBE_S)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -191,12 +204,7 @@ class TickHub:
                     # notifications sent while we were away are gone
                     pending.put_nowait(RESYNC)
                     dropped = False
-                # a half-dead TCP path (NAT idle timeout, no FIN) never
-                # raises — probe the connection so the link failure turns
-                # into the reconnect below instead of silent ticklessness
-                while True:
-                    await asyncio.sleep(30.0)
-                    await conn.execute("SELECT 1")
+                await _hold(conn, LOCAL_PROBE_S)
             except asyncio.CancelledError:
                 raise
             except Exception:

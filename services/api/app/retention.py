@@ -23,8 +23,10 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.db import SessionFactory
+from app.error_log import record_job_error
 from app.outbox_cleanup import cleanup_once as purge_outbox
 from app.outbox_cleanup import log_outbox_health
+from app.request_log import log_traffic
 
 log = logging.getLogger("meridian.retention")
 
@@ -114,8 +116,9 @@ async def run_once() -> dict[str, int]:
             removed[name] = await job()
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as err:
             log.warning("retention for %s failed", name, exc_info=True)
+            await record_job_error(f"retention for {name}", err)
     return removed
 
 
@@ -130,4 +133,5 @@ async def retention_loop() -> None:
             await log_outbox_health()
         except Exception:
             log.warning("outbox health check failed", exc_info=True)
+        log_traffic()
         await asyncio.sleep(interval)
