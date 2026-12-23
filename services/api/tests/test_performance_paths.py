@@ -415,7 +415,9 @@ async def test_redis_dying_mid_run_falls_back_everywhere(client, alice, fake_red
         assert tick["seq"] == 1 and fill["amountCents"] == 1000
 
         # reads and rate limits keep working, and the outage costs one failed
-        # command per cooldown rather than several per request
+        # command per cooldown rather than several per request. The bridge may
+        # still be publishing that fill's tick: stop it, it isn't a request
+        await tick_hub.stop()
         calls.clear()
         monkeypatch.setattr(redis_mod, "_retry_at", 0.0)
         for _ in range(5):
