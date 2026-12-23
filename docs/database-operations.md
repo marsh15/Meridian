@@ -163,19 +163,31 @@ Order:
    ```
    `profiles` fetches every leaderboard trader's public profile (read-only
    HTTP) and fails if any does not resolve.
-4. **Release, and migrate when its build finishes.** Merge, and watch the
-   Render deploy. The build takes minutes and the old release keeps serving.
-   The moment the build is done and the deploy starts, run
-   `(cd services/api && uv run alembic upgrade head)`. It takes seconds; the
-   new container takes longer than that to start, so it finds the new schema
-   and `m0015` is in place before its first lifecycle sweep. Until the old
-   container is replaced, signed-in requests to it fail (it looks for
-   `sessions.token`) and anonymous pages keep working. Migrating before the
-   build would stretch that gap to the whole build; migrating after the
-   release is live would break every market page.
+4. **Release, and migrate when it asks for it.** Merge, and watch the Render
+   log. The old release keeps serving during the build. The new one then
+   starts, finds the old schema and waits
+   ([`schema_gate.py`](../services/api/app/schema_gate.py)), logging
+   `WAITING for migrations`. Run
+   `(cd services/api && uv run alembic upgrade head)`: it takes seconds, and
+   the new release carries on by itself. Between the two, signed-in requests
+   to the old release fail (it looks for `sessions.token`); anonymous pages
+   keep working. Don't leave it waiting: Render gives up on a deploy that
+   doesn't answer within 15 minutes and keeps the old release. Deploy again
+   if that happens.
 5. **Verify:** `check` (revision is head, nothing pending or missing, ledger
-   balanced), `profiles`, then by hand: an existing session is still signed in,
-   sign-out works, a new sign-in works, a trade settles.
+   balanced), `profiles`, and the site from the outside, reading only and then
+   with two test accounts:
+   ```sh
+   uv run --project services/api python scripts/verify-live.py https://<app>.onrender.com
+   uv run --project services/api python scripts/verify-live.py https://<app>.onrender.com --trade
+   ```
+   It prints how to remove the test accounts' names and their market. By hand:
+   a browser that was signed in before the release still is.
+
+The whole sequence, with a rollback and a second release, was rehearsed on
+2026-12-23 against a local copy of the old release at `m0009`: sessions,
+balances and trades survived, a wiped cost was repaired, `fed-cut-nov-2026`
+was refunded, and the old release worked again after the downgrade.
 
 ## Recovery and rollback
 

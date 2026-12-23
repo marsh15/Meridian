@@ -18,11 +18,13 @@ from app.redis import close_redis
 from app.request_log import RequestLogMiddleware, request_id, setup_logging
 from app.retention import retention_loop
 from app.routers import auth, intel, ledger, markets, status, stream, users
+from app.schema_gate import wait_for_schema
 from app.telemetry import setup_telemetry
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    await wait_for_schema()
     # one pg LISTEN → Redis PUBLISH bridge per process; SSE clients
     # subscribe to Redis instead of holding Postgres connections (ADR 0009)
     await tick_hub.start()
