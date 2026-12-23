@@ -115,7 +115,10 @@ async def test_refused_and_abandoned_requests_give_their_connection_back(client,
             for task in waiting:
                 task.cancel()
             await asyncio.gather(*waiting, return_exceptions=True)
-            assert engine.pool.checkedout() == 1
+            # SQLAlchemy shields the close from the cancellation, so it can
+            # finish just after the request. A leak would never get there.
+            while engine.pool.checkedout() > 1:
+                await asyncio.sleep(0.01)
     assert engine.pool.checkedout() == 0
     assert await _scalar("SELECT count(*) FROM trades") == 0
     ratelimit._local.clear()
