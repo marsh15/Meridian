@@ -12,11 +12,12 @@ export default function MarketCard({
 }) {
   const change = changeLabel(market.change24h);
   const resolved = market.status === "resolved";
+  const settled = resolved || market.status === "cancelled";
 
   return (
     <Link
       href={`/market/${market.slug}`}
-      className={`card market-card ${resolved || market.status === "cancelled" ? "is-resolved" : ""}`}
+      className={`card market-card ${settled ? "is-resolved" : ""}`}
       style={{ animationDelay: `${Math.min(index, 10) * 40}ms` }}
     >
       <div className="mc-top">
@@ -46,8 +47,13 @@ export default function MarketCard({
         </div>
         <div className="mc-meta">
           <b>{fmtVol(market.volumeCents)}</b> vol
-          <br />
-          Ends {fmtCloseDate(market.closesAt)}
+          {/* a settled market can carry a date still to come: it says nothing */}
+          {!settled && (
+            <>
+              <br />
+              Ends {fmtCloseDate(market.closesAt)}
+            </>
+          )}
         </div>
       </div>
     </Link>

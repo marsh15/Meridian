@@ -1089,6 +1089,8 @@ button {
 }
 .tt-trader {
   margin-left: auto;
+  /* a long name gives way before the price and the time do */
+  flex-shrink: 50;
   color: var(--ink-soft);
   font-size: 12.5px;
   font-weight: 600;
@@ -1305,12 +1307,16 @@ button {
   transition: border-color var(--dur-med) ease, background-color var(--dur-med) ease,
     color var(--dur-med) ease, transform var(--dur-fast) var(--ease-out);
 }
-.presets button:hover {
+.presets button:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--accent);
 }
-.presets button:active {
+.presets button:active:not(:disabled) {
   transform: scale(0.96);
+}
+.presets button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 .presets button.active {
   border-color: var(--accent);
@@ -1362,10 +1368,11 @@ button {
   transition: transform var(--dur-fast) var(--ease-out), box-shadow var(--dur-med) ease,
     filter var(--dur-med) ease, background-color var(--dur-med) ease;
 }
-.btn:active:not(:disabled) {
+.btn:active:not(:disabled, [aria-disabled="true"]) {
   transform: scale(0.97);
 }
-.btn:disabled {
+.btn:disabled,
+.btn[aria-disabled="true"] {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -1378,7 +1385,7 @@ button {
   box-shadow: 0 8px 24px -12px var(--accent);
 }
 @media (hover: hover) and (pointer: fine) {
-  .btn-primary:hover:not(:disabled) {
+  .btn-primary:hover:not(:disabled, [aria-disabled="true"]) {
     filter: brightness(1.08);
   }
 }

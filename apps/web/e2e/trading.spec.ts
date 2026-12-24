@@ -95,6 +95,37 @@ test("a voided market refunds its traders and stops trading", async ({
   await trader.dispose();
 });
 
+test("the keyboard keeps its place through an order and a settlement", async ({
+  page, browser, playwright, baseURL,
+}) => {
+  const creator = await playwright.request.newContext({ baseURL });
+  const { slug } = await traderOnFreshMarket(page, creator, baseURL!);
+  const buy = panel(page).getByRole("button", { name: "Buy Yes", exact: true });
+  await buy.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTitle("Virtual balance")).toHaveText("$950.00");
+  await expect(buy).toBeFocused();
+  // held down, the key repeats: still one order
+  for (let i = 0; i < 4; i++) {
+    await page.keyboard.down("Enter");
+    await page.waitForTimeout(700);
+  }
+  await page.keyboard.up("Enter");
+  await expectBalanceShown(page, 90_000);
+  expect(await balance(page)).toBe(90_000);
+
+  const context = await browser.newContext({ storageState: await creator.storageState() });
+  const own = await context.newPage();
+  await own.goto(`${baseURL}/market/${slug}`);
+  await own.getByRole("button", { name: "Resolve YES" }).focus();
+  await own.keyboard.press("Enter");
+  await expect(own.locator(".resolve-q")).toBeFocused();
+  await own.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(own.getByRole("group", { name: "Settle this market" })).toBeFocused();
+  await context.close();
+  await creator.dispose();
+});
+
 test("a closed market explains itself and takes no orders", async ({
   page, playwright, baseURL,
 }) => {
@@ -111,6 +142,9 @@ test("a closed market explains itself and takes no orders", async ({
   await expect(page.locator(".banner", { hasText: "Closed Jan 2, 2026." })).toBeVisible();
   await expect(panel(page).getByRole("button", { name: "Market closed" })).toBeDisabled();
   await expect(page.getByLabel("Trade amount in dollars")).toBeDisabled();
+  await expect(panel(page).getByRole("button", { name: "$100", exact: true })).toBeDisabled();
+  await expect(panel(page).locator(".sum-row.total")).toContainText("You pay—");
+  await expect(panel(page).locator(".trade-keys")).toHaveCount(0);
   await creator.dispose();
 });
 

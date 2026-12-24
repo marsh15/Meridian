@@ -19,11 +19,21 @@ export function matchesQuery(
    level down: spread at the top it is written where nothing reads it */
 export function patchDetail(res: { market: MarketDetail }, t: Tick): { market: MarketDetail } {
   if (res.market.slug !== t.slug) return res;
-  return { market: { ...res.market, price: t.price, status: t.status, outcome: t.outcome } };
+  return { market: { ...res.market, ...repriced(res.market, t) } };
+}
+
+/* the day's change moves with the price, or a card contradicts itself */
+function repriced(m: Pick<MarketCardData, "price" | "change24h">, t: Tick) {
+  return {
+    price: t.price,
+    change24h: m.change24h + t.price - m.price,
+    status: t.status,
+    outcome: t.outcome,
+  };
 }
 
 export function patchCard(m: MarketCardData, t: Tick): MarketCardData {
   return m.slug === t.slug
-    ? { ...m, price: t.price, status: t.status, outcome: t.outcome }
+    ? { ...m, ...repriced(m, t) }
     : m;
 }

@@ -13,7 +13,7 @@ export default function TickerTape() {
     staleTime: 30_000,
   });
   const [moving, toggleMoving] = usePref("ticker");
-  useMarketsStream(true); // prices update live over SSE
+  useMarketsStream(true); // live prices, here and on every list of cards
 
   const markets = data?.markets ?? [];
   if (!markets.length) return null;

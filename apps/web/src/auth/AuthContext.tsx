@@ -28,7 +28,8 @@ interface AuthValue {
   modal: AuthMode | null;
   /** why the sign-in dialog opened by itself, when it did */
   authNotice: string;
-  openAuth: (mode?: AuthMode) => void;
+  /** `notice` says why the visitor is being asked */
+  openAuth: (mode?: AuthMode, notice?: string) => void;
   closeAuth: () => void;
 }
 
@@ -50,8 +51,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     qc.invalidateQueries({ queryKey: ["markets"] });
   }, [qc]);
 
+  const refetchHoldings = useCallback(() => {
+    for (const key of ["portfolio", "user", "user-positions", "market"]) {
+      void qc.invalidateQueries({ queryKey: [key] });
+    }
+  }, [qc]);
+
   const channel = useRef<BroadcastChannel | null>(null);
   const identity = useRef<number | null>(null);
+  const balance = useRef<number | null>(null);
   const revision = useRef(0);
 
   const applyIdentity = useCallback((next: User | null) => {
@@ -67,9 +75,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       identity.current = next?.id ?? null;
       setModal(null);
+    } else if (next && next.balanceCents !== balance.current) {
+      // Traded, paid out or reset somewhere else (another tab, a settlement):
+      // the page must not contradict the balance in the header.
+      refetchHoldings();
     }
+    balance.current = next?.balanceCents ?? null;
     setUser(next);
-  }, [qc, refetchIdentityData]);
+  }, [qc, refetchIdentityData, refetchHoldings]);
 
   const known = useRef(false);
   const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -125,7 +138,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [refreshUser]);
 
-  const openAuth = useCallback((mode: AuthMode = "login") => setModal(mode), []);
+  const openAuth = useCallback((mode: AuthMode = "login", notice = "") => {
+    setAuthNotice(notice);
+    setModal(mode);
+  }, []);
   const closeAuth = useCallback(() => {
     setModal(null);
     setAuthNotice("");
@@ -155,16 +171,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { user } = await api.resetAccount();
     if (identity.current !== user?.id) return;
     revision.current++;
+    balance.current = user?.balanceCents ?? null;
     setUser(user);
     // the book was sold back server-side; the cached positions are fiction
-    qc.invalidateQueries({ queryKey: ["portfolio"] });
+    refetchHoldings();
     refetchIdentityData();
-  }, [qc, refetchIdentityData]);
+  }, [refetchHoldings, refetchIdentityData]);
 
   /* fills and settlements change the balance server-side; sync it without
      refetching the whole session */
   const setBalanceCents = useCallback((balanceCents: number) => {
     revision.current++; // a session read already on its way is older than this
+    balance.current = balanceCents;
     setUser((u) => (u ? { ...u, balanceCents } : u));
   }, []);
 

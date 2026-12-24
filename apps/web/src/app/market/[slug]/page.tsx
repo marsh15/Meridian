@@ -147,7 +147,7 @@ export default function MarketDetail() {
               <span className="tag">{market.category}</span>
               <span className="tag">{market.ticker}</span>
               <span className="tag" title="Trading ends at 23:59 UTC">
-                {settled || closed ? "Closed" : "Closes"} {fmtCloseDate(market.closesAt)}
+                {settled ? "Close date" : closed ? "Closed" : "Closes"} {fmtCloseDate(market.closesAt)}
               </span>
               {market.creatorName && (
                 market.creatorId ? (
@@ -337,6 +337,10 @@ const SETTLE_POLL_MS = 3_000;
 
 type ResolveStep = "choose" | "yes" | "no" | "void" | "sending" | "settling";
 
+/* The pressed button is gone once the card moves on: take keyboard and
+   screen reader users along. Not inline, or it would run on every render. */
+const focusOnMount = (el: HTMLElement | null) => el?.focus();
+
 /* The page drops this card once the market is settled, so the card only
    walks up to that point. */
 function ResolveCard({
@@ -347,6 +351,7 @@ function ResolveCard({
   setToast: (msg: string, isError?: boolean) => void;
 }) {
   const [step, setStep] = useState<ResolveStep>("choose");
+  const [returned, setReturned] = useState(false);
   const qc = useQueryClient();
 
   // 202: the outcome is recorded but the worker hasn't paid out yet. The
@@ -380,6 +385,7 @@ function ResolveCard({
         void qc.invalidateQueries({ queryKey });
       }
     } catch (err) {
+      setReturned(true);
       setStep("choose");
       setToast(err instanceof Error ? err.message : "Something went wrong. Try again.", true);
     }
@@ -389,13 +395,19 @@ function ResolveCard({
     <div className="card stats-card resolve-card">
       <div className="label card-label">Creator tools</div>
       {step === "sending" || step === "settling" ? (
-        <p className="resolve-q" aria-live="polite">
+        <p className="resolve-q" aria-live="polite" tabIndex={-1} ref={focusOnMount}>
           {step === "sending"
             ? "Submitting…"
             : "Settling… your outcome is recorded, and payouts finish on their own. You can leave this page."}
         </p>
       ) : step === "choose" ? (
-        <div className="resolve-btns">
+        <div
+          className="resolve-btns"
+          role="group"
+          aria-label="Settle this market"
+          tabIndex={-1}
+          ref={returned ? focusOnMount : null}
+        >
           <button className="btn-mini yes" onClick={() => setStep("yes")}>
             Resolve YES
           </button>
@@ -408,7 +420,7 @@ function ResolveCard({
         </div>
       ) : (
         <>
-          <p className="resolve-q">
+          <p className="resolve-q" tabIndex={-1} ref={focusOnMount}>
             {step === "void" ? (
               <>
                 Cancel this market as ambiguous? Every open position is refunded
@@ -427,7 +439,13 @@ function ResolveCard({
             >
               {step === "void" ? "Confirm cancel" : `Confirm ${step.toUpperCase()}`}
             </button>
-            <button className="btn-mini" onClick={() => setStep("choose")}>
+            <button
+              className="btn-mini"
+              onClick={() => {
+                setReturned(true);
+                setStep("choose");
+              }}
+            >
               {step === "void" ? "Keep market" : "Cancel"}
             </button>
           </div>

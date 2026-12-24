@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MarketDetail, Tick } from "@meridian/contracts";
+import type { MarketCardData, MarketDetail, Tick } from "@meridian/contracts";
 import { comboFor } from "@/hooks/useHotkeys";
-import { patchDetail } from "@/lib/markets";
+import { patchCard, patchDetail } from "@/lib/markets";
 
 describe("patchDetail", () => {
   const res = { market: { slug: "a", price: 50, status: "open", outcome: null } as MarketDetail };
@@ -16,6 +16,15 @@ describe("patchDetail", () => {
   });
   it("ignores other markets' ticks", () => {
     expect(patchDetail(res, { ...tick, slug: "b" })).toBe(res);
+  });
+});
+
+describe("patchCard", () => {
+  it("moves the day's change with the price", () => {
+    const card = { slug: "a", price: 30, change24h: 10 } as MarketCardData;
+    const tick = { slug: "a", price: 69, status: "open", outcome: null } as Tick;
+    expect(patchCard(card, tick)).toMatchObject({ price: 69, change24h: 49 });
+    expect(patchCard(patchCard(card, tick), { ...tick, price: 25 })).toMatchObject({ change24h: 5 });
   });
 });
 

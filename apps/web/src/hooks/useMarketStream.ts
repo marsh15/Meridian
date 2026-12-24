@@ -5,7 +5,8 @@
    per host over HTTP/1.1, so a second stream per market tab ran out fast.
    - useMarketStream(slug): the market page. Patches the detail cache with
      each tick; trades, positions and candles follow by throttled refetch.
-   - useMarketsStream(): home page + ticker tape — patches list prices.
+   - useMarketsStream(): list prices on every page. Mounted once, by the
+     ticker tape in the layout; volumes follow by a delayed refetch.
    - useStreamLive(): whether the stream is connected, for the
      "reconnecting" indicator. */
 
@@ -23,6 +24,12 @@ function onTick(e: Event, handler: (t: Tick) => void) {
 
 const DETAIL_REFETCH_MS = 2_500;
 const CANDLES_REFETCH_MS = 15_000;
+/* A tick carries no volume, and the list is the site's heaviest read. Every
+   open tab sees the same tick, so each waits its own random while instead of
+   all asking at once. The least outlasts the server's list caches (10 s), or
+   the answer could still be the one from before the trade. */
+const LISTS_REFETCH_MIN_MS = 12_000;
+const LISTS_REFETCH_SPREAD_MS = 18_000;
 
 export function useMarketStream(slug: string | null) {
   const qc = useQueryClient();
@@ -85,7 +92,14 @@ export function useMarketsStream(enabled = true) {
       qc.invalidateQueries({ queryKey: ["markets"] });
       qc.invalidateQueries({ queryKey: ["categories"] });
     };
-    return subscribeStream(
+    let volumes: ReturnType<typeof setTimeout> | null = null;
+    const refetchLater = () => {
+      volumes ??= setTimeout(() => {
+        volumes = null;
+        refetch();
+      }, LISTS_REFETCH_MIN_MS + Math.random() * LISTS_REFETCH_SPREAD_MS);
+    };
+    const unsubscribe = subscribeStream(
       "/api/stream",
       (e) =>
         onTick(e, (t) => {
@@ -99,6 +113,7 @@ export function useMarketsStream(enabled = true) {
             { queryKey: ["markets", "search"] },
             (old) => old && { ...old, pages: old.pages.map(patch) },
           );
+          refetchLater();
         }),
       {
         // this stream has no snapshot: whatever ticked while it was down is
@@ -106,6 +121,10 @@ export function useMarketsStream(enabled = true) {
         onResync: refetch,
       },
     );
+    return () => {
+      if (volumes) clearTimeout(volumes);
+      unsubscribe();
+    };
   }, [enabled, qc]);
 }
 

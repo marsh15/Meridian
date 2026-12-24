@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { api } from "@/lib/api";
 import { useAuth } from "@/auth/AuthContext";
@@ -16,11 +16,26 @@ const REASONS = [
 ] as const;
 
 export default function ReportMarket({ slug }: { slug: string }) {
-  const { user, openAuth } = useAuth();
+  const { user, modal, openAuth } = useAuth();
   const [open, setOpen] = useState(false);
+
+  /* signed out, reporting goes through sign-in first and then carries on to
+     the form; closing sign-in drops the intent (as "New market" does) */
+  const wanted = useRef(false);
+  const start = () => {
+    if (user) return setOpen(true);
+    wanted.current = true;
+    openAuth("login", "Sign in to report this market.");
+  };
+  useEffect(() => {
+    if (!wanted.current || modal) return;
+    wanted.current = false;
+    if (user) setOpen(true);
+  }, [user, modal]);
+
   return (
     <>
-      <button className="footer-toggle" onClick={() => (user ? setOpen(true) : openAuth("login"))}>
+      <button className="footer-toggle" onClick={start}>
         Report this market
       </button>
       {open && <ReportDialog slug={slug} onClose={() => setOpen(false)} />}

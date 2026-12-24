@@ -163,6 +163,12 @@
     padding-inline: 10px;
   }
 }
+/* and below this even that pushes P&L off the edge */
+@media (min-width: 641px) and (max-width: 820px) {
+  .ledger .hide-md {
+    display: none;
+  }
+}
 
 @media (max-width: 640px) {
   .ledger .hide-sm {

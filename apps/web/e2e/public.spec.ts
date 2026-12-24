@@ -21,15 +21,15 @@ test("a signed-in reader can report a market; a visitor is asked to sign in", as
   const { slug } = markets.at(-1);
   await page.goto(`/market/${slug}`);
   await page.getByRole("button", { name: "Report this market" }).click();
-  await expect(page.getByRole("dialog", { name: "Sign in" })).toBeVisible();
-
+  const auth = page.getByRole("dialog");
+  await expect(auth).toContainText("Sign in to report this market.");
+  // the report form follows by itself once there is an account
   const id = Date.now();
-  await page.request.post("/api/auth/signup", {
-    data: { email: `report-${id}@example.com`, password: "meridian-e2e", displayName: `R ${id}` },
-  });
-  await page.goto(`/market/${slug}`);
-  await expect(page.getByRole("banner").getByText(`R ${id}`)).toBeVisible();
-  await page.getByRole("button", { name: "Report this market" }).click();
+  await auth.getByRole("button", { name: "Create account" }).first().click();
+  await auth.getByLabel("Display name").fill(`R ${id}`);
+  await auth.getByLabel("Email").fill(`report-${id}@example.com`);
+  await auth.getByLabel("Password", { exact: true }).fill("meridian-e2e");
+  await auth.locator("form .btn-primary").click();
   const dialog = page.getByRole("dialog", { name: "Report this market" });
   await dialog.getByLabel("What's wrong").selectOption("unclear");
   await dialog.getByLabel("Details (optional)").fill("Two readings of the question are possible.");

@@ -47,7 +47,7 @@ export default function TradePanel({
   );
 
   const estimate = useMemo(() => {
-    if (!market.q) return null;
+    if (!market.q || !tradable) return null;
     const { yes, no } = market.q;
     if (action === "buy") {
       const d = Number(dollars);
@@ -59,7 +59,7 @@ export default function TradePanel({
     if (!(s > 0) || s > owned) return null;
     const cents = sellCents(yes, no, side, s);
     return { shares: s, avgCents: Math.round(cents / s), cents };
-  }, [market.q, action, side, dollars, sellShares, owned]);
+  }, [market.q, tradable, action, side, dollars, sellShares, owned]);
 
   const buyOk =
     action === "buy" &&
@@ -88,6 +88,7 @@ export default function TradePanel({
   const canSubmit = tradable && !!user && (action === "buy" ? buyOk : sellOk);
 
   async function submit() {
+    if (!canSubmit) return;
     const res = await place(
       action === "buy"
         ? { side, action, dollarsCents: Math.round(Number(dollars) * 100) }
@@ -142,6 +143,7 @@ export default function TradePanel({
           className={action === "buy" ? "active" : ""}
           onClick={() => setAction("buy")}
           aria-pressed={action === "buy"}
+          disabled={!tradable}
         >
           Buy
         </button>
@@ -149,6 +151,7 @@ export default function TradePanel({
           className={action === "sell" ? "active" : ""}
           onClick={() => setAction("sell")}
           aria-pressed={action === "sell"}
+          disabled={!tradable}
         >
           Sell
         </button>
@@ -183,6 +186,7 @@ export default function TradePanel({
                 type="button"
                 className={dollars === p ? "active" : ""}
                 aria-pressed={dollars === p}
+                disabled={!tradable}
               >
                 ${p}
               </button>
@@ -191,6 +195,7 @@ export default function TradePanel({
               <button
                 onClick={() => setDollars(Math.floor(user.balanceCents / 100))}
                 type="button"
+                disabled={!tradable}
               >
                 Max
               </button>
@@ -227,6 +232,7 @@ export default function TradePanel({
                   className={owned > 0.004 && sellShares === v ? "active" : ""}
                   aria-pressed={owned > 0.004 && sellShares === v}
                   onClick={() => setSellShares(v)}
+                  disabled={!tradable}
                 >
                   {pct}%
                 </button>
@@ -236,6 +242,7 @@ export default function TradePanel({
               type="button"
               className={owned > 0.004 && sellShares === owned ? "active" : ""}
               onClick={() => setSellShares(owned)}
+              disabled={!tradable}
             >
               All
             </button>
@@ -279,7 +286,12 @@ export default function TradePanel({
         <button
           className="btn btn-primary btn-block"
           onClick={submit}
-          disabled={!canSubmit || busy}
+          /* holding Enter repeats the click, and each fill would be a new order */
+          onKeyDown={(e) => e.repeat && e.preventDefault()}
+          /* not `disabled`: that would throw keyboard focus back to the top
+             of the page on every order (useOrder ignores a second click) */
+          aria-disabled={!canSubmit || busy}
+          aria-describedby="trade-problem"
         >
           {busy
             ? "Filling…"
@@ -289,7 +301,7 @@ export default function TradePanel({
 
       <p className="fineprint">
         Instant fill at market price · play money · $1 per winning share at resolution
-        {shortcuts && (
+        {shortcuts && tradable && (
           <span className="trade-keys">
             Keys: <kbd>B</kbd>/<kbd>S</kbd> buy·sell · <kbd>Y</kbd>/<kbd>N</kbd> side ·{" "}
             <kbd>Esc</kbd> reset

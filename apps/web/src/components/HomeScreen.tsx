@@ -10,7 +10,7 @@ import { usePref } from "@/lib/prefs";
 import { useAuth } from "@/auth/AuthContext";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import { useMarketSearch } from "@/hooks/useMarketSearch";
-import { useMarketsStream, useStreamLive } from "@/hooks/useMarketStream";
+import { useStreamLive } from "@/hooks/useMarketStream";
 import MarketCard from "@/components/MarketCard";
 import QueryError from "@/components/QueryError";
 import CreateMarketModal from "@/components/CreateMarketModal";
@@ -112,7 +112,6 @@ export default function HomeScreen({
     useMarketSearch(query, cat === "All" ? "" : cat);
   /* exchange-wide: the paged list only knows its own page */
   const { data: index } = useQuery({ queryKey: ["categories"], queryFn: api.categories });
-  useMarketsStream(true); // live prices on cards + tape
   const streamLive = useStreamLive();
 
   /* "/" focuses search from anywhere — keyboard actions skip animation */
@@ -136,7 +135,6 @@ export default function HomeScreen({
     return {
       count: index.categories.reduce((s, c) => s + c.count, 0),
       volume: index.categories.reduce((s, c) => s + c.volumeCents, 0),
-      traders: index.categories.reduce((s, c) => s + c.traders, 0),
     };
   }, [index]);
 
@@ -153,7 +151,7 @@ export default function HomeScreen({
               {!streamLive
                 ? "Reconnecting prices…"
                 : totals
-                  ? `${totals.count} markets · ${fmtVol(totals.volume)} traded · ${totals.traders.toLocaleString()} traders`
+                  ? `${totals.count} markets · ${fmtVol(totals.volume)} traded`
                   : "Loading markets…"}
             </span>
           </div>

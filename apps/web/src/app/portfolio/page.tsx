@@ -208,7 +208,7 @@ export default function PortfolioPage() {
                 <th scope="col" className="num hide-sm">Price</th>
                 <th scope="col" className="num">Value</th>
                 <th scope="col" className="num">P&amp;L</th>
-                <th scope="col" className="hide-sm">Status</th>
+                <th scope="col" className="hide-sm hide-md">Status</th>
               </tr>
             </thead>
             <tbody>
@@ -245,7 +245,7 @@ export default function PortfolioPage() {
                     <td className="num">
                       <Pnl cents={l?.pnl ?? p.pnlCents} />
                     </td>
-                    <td className="hide-sm">
+                    <td className="hide-sm hide-md">
                       <StatusPill status={l?.status ?? p.status} outcome={l?.outcome} />
                     </td>
                   </tr>

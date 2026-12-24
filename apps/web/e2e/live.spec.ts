@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { account, traderOnFreshMarket } from "./helpers";
+import { account, post, traderOnFreshMarket } from "./helpers";
 
 test("another trader's fill and the settlement arrive live", async ({ page, playwright, baseURL }) => {
   const creator = await playwright.request.newContext({ baseURL });
@@ -34,4 +34,24 @@ test("another trader's fill and the settlement arrive live", async ({ page, play
   await expect(page.getByTitle("Virtual balance")).toContainText(/\$1,0\d\d\.\d{2}/);
   expect(streams).toEqual(["/api/stream"]); // one connection per page
   await Promise.all([creator.dispose(), other.dispose()]);
+});
+
+test("a card on the home page moves its price, change and volume together", async ({
+  page, playwright, baseURL,
+}) => {
+  const creator = await playwright.request.newContext({ baseURL });
+  const { slug } = await traderOnFreshMarket(page, creator, baseURL!, 30);
+  await page.goto("/");
+  const card = page.locator(`main a[href="/market/${slug}"]`).first();
+  await expect(card).toContainText("Yes 30¢");
+  await expect(card).toContainText("$0 vol");
+  await expect(page.locator(".live-dot.off")).toHaveCount(0);
+  const { market } = await post(page.request, baseURL!, `/api/markets/${slug}/orders`, {
+    side: "yes", action: "buy", dollarsCents: 20_000,
+  });
+  await expect(card).toContainText(`Yes ${market.price}¢`);
+  await expect(card).toContainText(`${market.price - 30}¢`);
+  // volume isn't in a tick: it follows within half a minute
+  await expect(card).toContainText("$200 vol", { timeout: 45_000 });
+  await creator.dispose();
 });

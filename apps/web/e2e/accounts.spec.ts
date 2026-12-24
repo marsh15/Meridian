@@ -36,7 +36,7 @@ test("a refused sign-up or sign-in says why and keeps what was typed", async ({
   await email.fill(taken.email);
   await password.fill(PASSWORD);
   await submit.click();
-  await expect(dialog.getByRole("alert")).toContainText("Unable to create account");
+  await expect(dialog.getByRole("alert")).toContainText("Unable to create account: the email or display name is already in use.");
   await expect(signedOut(page)).toHaveCount(1);
 
   // and the same dialog still works once the details are right
@@ -69,6 +69,34 @@ test("a reset sells what is open and starts the book again", async ({
   await page.getByRole("dialog").getByRole("button", { name: "Confirm reset" }).click();
   await expect(page.getByTitle("Virtual balance")).toContainText("$1,000.00");
   await expect(page.getByText("No open positions.")).toBeVisible();
+  await creator.dispose();
+});
+
+test("an open page follows a trade and a reset made in another tab", async ({
+  page, playwright, baseURL,
+}) => {
+  const creator = await playwright.request.newContext({ baseURL });
+  const { slug, question, trader } = await traderOnFreshMarket(page, creator, baseURL!);
+  const returnToTab = () =>
+    page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const cash = page.locator(".stat", { has: page.getByText("Cash", { exact: true }) }).locator("b");
+  await page.goto("/portfolio");
+  await expect(cash).toHaveText("$1,000.00");
+  await post(page.request, baseURL!, `/api/markets/${slug}/orders`, {
+    side: "yes", action: "buy", dollarsCents: 10_000,
+  });
+  await returnToTab();
+  await expect(page.getByTitle("Virtual balance")).toHaveText("$900.00");
+  await expect(cash).toHaveText("$900.00");
+  await expect(page.getByRole("link", { name: question })).toBeVisible();
+
+  await page.goto(`/u/id/${trader.id}`);
+  const open = page.locator("table").getByRole("link", { name: question });
+  await expect(open).toBeVisible();
+  await post(page.request, baseURL!, "/api/account/reset", {});
+  await returnToTab();
+  await expect(page.getByTitle("Virtual balance")).toHaveText("$1,000.00");
+  await expect(open).toHaveCount(0);
   await creator.dispose();
 });
 
