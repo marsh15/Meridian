@@ -184,7 +184,7 @@ through the outbox, not parked in a queue.
 | Postgres down while consuming | Pumps back off, offsets stay uncommitted, nothing is dead-lettered | Postgres restart; events redeliver |
 | Consumer dies after apply, before offset commit | Event redelivered | Consumer `processed_events` dedupe |
 | Handler raises twice | Message dead-lettered, offset advances | Operator: fix, replay from outbox |
-| New event type, relay not taught | Row stuck unpublished, error logged each cycle | Operator: extend `topic_for` |
+| New event type, relay not taught | Event goes to the dead-letter topic, error logged | Operator: extend `topic_for`, then replay from outbox |
 | Kafka down | Relay cycle fails, rows stay unpublished | Kafka restart; relay drains backlog |
 | Worker dies mid-settlement | Activity retry or workflow continues after restart | Temporal (durable execution) |
 | Temporal down | Resolve endpoint returns 503; close timers pause | Temporal restart; timers resume where they left off |
@@ -198,7 +198,7 @@ through the outbox, not parked in a queue.
 | Cache purge lost (Redis down at write time) | List may be ≤2s stale | TTL; bounded by construction |
 | LLM unset / down (ADR 0010) | Briefs/explanations 503 cleanly; chart event timeline unaffected | Operator: set LLM_BASE_URL (or start Ollama) |
 | Retrieval fails (news/wiki unreachable) | Brief generates from market data with zero sources | Retry on next generate; note visible in the brief |
-| Model returns garbage JSON | 502 after one plain-completion retry | Operator: regenerate (cache keeps the last good artifact) |
+| Model returns garbage JSON | 502, not retried. Only an empty answer, or a model that rejects JSON mode, gets one plain-completion retry | The reader tries again; a stored brief stays in place |
 
 Settlement durability (ADR 0008): market lifecycle runs as a Temporal
 workflow, so the close timer and the wait-for-resolution are durable

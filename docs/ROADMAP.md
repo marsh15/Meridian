@@ -85,9 +85,8 @@ system intact; that boundary held.
   Aiven, migrations applied by `scripts/prepare-remote-db.py`, and SSE
   verified unbuffered through the edge ([deploy.md](deploy.md),
   `render.yaml`). The live demo was re-verified on 2026-12-12 after the
-  database was repaired and migration `m0009` applied. An optional
-  external uptime monitor on `/api/health` is documented; none is
-  configured in the repo.
+  database was repaired and migration `m0009` applied. Uptime monitoring
+  came later, in phase 12 (`.github/workflows/monitor.yml`).
 
 ## Phase 6: intelligence (shipped 2026-10-01)
 

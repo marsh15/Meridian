@@ -15,8 +15,14 @@ without echoing it:
 ```sh
 read -rs DATABASE_URL && export DATABASE_URL   # paste the Aiven URI, then Enter
 export PGSSLROOTCERT=/absolute/path/to/aiven-ca.pem
-export PG_BIN=/opt/homebrew/opt/postgresql@17/bin   # client tools >= server major
 ```
+
+`backup` and `verify-restore` need `pg_dump` and `pg_restore` of the
+**server's own major version**, in a current minor release
+(`brew install postgresql@16`). A newer `pg_dump` writes settings that the older server
+can't restore, so `db-ops.py` refuses any other version. It looks in PATH and
+the usual Homebrew and Debian folders; `PG_BIN` points it elsewhere. `check`
+prints `serverVersion` if you don't know it.
 
 Aiven hostnames always connect with `verify-full` (certificate and hostname
 checked) in the app, in Alembic and in `db-ops.py`; without `PGSSLROOTCERT`
@@ -36,6 +42,7 @@ only (no emails, names or tokens):
 | `revision`, `pendingMigrations` | applied Alembic revision and what head would add |
 | `missingIndexes` | indexes an applied revision should have created but did not |
 | `duplicateNameGroups`, `accountsM0010WouldRename` | case-insensitive display-name clashes; before `m0010` this is how many accounts the migration will rename |
+| `rowsM0016WouldReject` | rows that break a rule of `m0016`, per constraint; the migration would stop at them, so fix them first |
 | `houseAccounts`, `reservedEmailNotHouse` | the seed refuses to run if a regular account owns a reserved demo email |
 | `sessionColumn` | `token` before `m0011`, `token_hash` after |
 | `tls` | whether this connection is encrypted |
@@ -46,7 +53,8 @@ With `REFERENCE_DATABASE_URL` set to a local database freshly migrated to the
 same revision, it also diffs every index and constraint definition
 (`schemaDiff`: `missing` / `unexpected` must both be empty). The exit status
 is non-zero when an index is missing, the ledger does not reconcile, a
-reserved email is owned by a regular account, or the schema differs.
+reserved email is owned by a regular account, a row would stop `m0016`, or the
+schema differs.
 
 ## Backups
 
@@ -77,12 +85,16 @@ one: look under Backups in the Aiven console, and don't count on it. Those are r
 A backup is only trusted after it has been restored:
 
 ```sh
-export RESTORE_DATABASE_URL=postgresql://meridian@127.0.0.1:5434/meridian_restore_check
+export RESTORE_DATABASE_URL=postgresql://meridian:meridian@127.0.0.1:5434/meridian_restore_check
 uv run --project services/api python scripts/db-ops.py verify-restore backups/meridian-<stamp>.dump
 ```
 
 The target must be a `localhost` database whose name starts with
-`meridian_restore`; it is dropped and recreated. The command checks the
+`meridian_restore`; it is dropped and recreated. The one above is the
+development server of `docker-compose.yml`, with its public password. Its
+major version must be the live server's. If `pg_restore` reports an
+`unrecognized parameter`, the local server is an older minor release: update
+it (`docker compose pull db`, then `make db`). The command checks the
 dump's SHA-256 against the manifest, restores with `pg_restore
 --exit-on-error`, then requires the same revision, identical row counts
 (sessions: zero), an identical schema fingerprint and a balanced ledger.
@@ -111,6 +123,7 @@ database clock. Migration `m0012` indexes each purge's predicate.
 | `intel_artifacts` | 30 days | `INTEL_ARTIFACT_RETENTION_DAYS` (30) | only rows younger than `INTEL_CACHE_HOURS` (12 h) are ever read; the purge never cuts into that window |
 | `intel_usage` | 2 days | fixed | AI limits look back one day at most |
 | `idempotency_keys` | 7 days | `IDEMPOTENCY_RETENTION_HOURS` (168, minimum 24) | the web client reuses the key of an unanswered order for ten minutes at most; a key older than the window is treated as a new order |
+| `app_errors` | 30 days | fixed | only the last hour raises an alarm; the rest is history for `app.admin errors` |
 | `outbox_events` (published) | 7 days | `OUTBOX_RETENTION_DAYS` | the relay is done with them; lifecycle events are kept forever ([deploy.md](deploy.md)) |
 | `outbox_events` (never published) | kept | `OUTBOX_UNPUBLISHED_RETENTION_DAYS` (0 = off) | deletion is permanent; enable only if no relay will ever need them. The API logs the table's size hourly ([performance.md](performance.md#outbox-growth-on-render)) |
 
@@ -165,9 +178,16 @@ Order:
    HTTP) and fails if any does not resolve.
 4. **Release, then migrate while it waits.** First check in Render that
    `DB_POOL_SIZE=5` and `DB_MAX_OVERFLOW=2` are set: a service that isn't
-   managed by the Blueprint doesn't read them from `render.yaml`, and old and
-   new release together must stay under Aiven's 20 connections. Merge, and
-   watch the deploy. The new container starts, logs `waiting for migrations`
+   managed by the Blueprint doesn't read them from `render.yaml`. This first
+   time they don't bind the release being replaced: it always allows itself 15
+   connections and one for live prices, so with the new one's 8 the two could
+   ask for more than Aiven's 20. Pick a quiet hour, or restart the old service
+   just before merging so that it holds few.
+
+   Merge, and watch the deploy. The release being replaced has no
+   `/api/status`, so the half-hourly monitor fails on `main` until the new one
+   is live, and Render may wait for it. If `release gate` is green and no
+   deploy starts, use Manual Deploy → Deploy latest commit. The new container starts, logs `waiting for migrations`
    and doesn't serve, so Render keeps the old release running. Now run
    ```sh
    (cd services/api && uv run alembic upgrade head)
@@ -176,8 +196,10 @@ Order:
    over. Only then does its lifecycle sweep run, so `m0015` is always in place
    before a refund is paid. In between, for about a minute, signed-in requests
    to the old release fail (it looks for `sessions.token`); anonymous pages
-   keep working. If the migration fails, nothing has gone live: fix it and run
-   it again. Render gives up on a deploy that isn't healthy after 15 minutes;
+   keep working. If a migration fails, the new release keeps waiting, but the
+   ones before it are applied: past `m0011` nobody can sign in to the old
+   release until you fix the cause and run it again. That is why step 2 must
+   show an empty `rowsM0016WouldReject`. Render gives up on a deploy that isn't healthy after 15 minutes;
    then start it again with Manual Deploy.
 5. **Verify:** `check` (revision is head, nothing pending or missing, ledger
    balanced), `profiles`, and the site from the outside, reading only and then
@@ -203,11 +225,14 @@ Rollback, or revert the commit), then repeat the health and streaming checks.
 **Application across `m0011`:** the previous release cannot run on
 `token_hash`. Roll the database back first, then the code:
 
+The site answers 503 or fails from the downgrade until the old release runs.
+
 1. `backup`, then `verify-restore`. The downgrade drops the tables and columns
    added since: market reports, which markets are hidden, the error log, AI
    usage counts, and the checks from `m0016`.
 2. The previous release doesn't know about hidden markets and would show them
-   again. Blank them first; the backup keeps the original text:
+   again. Blank them first, with `psql` and the connection in `PG*` variables
+   (never the URI as an argument); the backup keeps the original text:
    ```sql
    UPDATE markets SET question = 'This market was removed', description = '',
           resolution_rules = '' WHERE hidden_at IS NOT NULL;
@@ -216,6 +241,9 @@ Rollback, or revert the commit), then repeat the health and streaming checks.
    (cd services/api && uv run alembic downgrade m0010)
    ```
 4. Roll the release back in Render.
+
+The previous release also lets a creator resolve a market that was already
+cancelled. The books stay balanced, but the market then shows a result.
 
 Downgrading `m0011` also deletes every session (a hash cannot be turned back
 into a token): everyone signs in again. Users, trades, balances and the ledger

@@ -22,7 +22,7 @@ to start. Commands named `app.admin` run in `services/api` as
 | `responses` | at least 5 requests and 2% of the last hour's were answered 5xx | the `last hour:` log line names the routes. Usually the database: check its console |
 | `speed` | 95% of the last hour's requests took up to 3 s or more (50 requests at least) | the same line names the slowest routes. See [performance.md](performance.md) |
 | `databaseRoom` | storage or connections are 80% used | [The database is filling up](#the-database-is-filling-up) |
-| `ai` | 80% of the day's AI calls are used, or most calls failed this hour | [AI trouble](#ai-trouble) |
+| `ai` | 80% of the day's AI calls are used, or most calls this hour failed or came back unusable | [AI trouble](#ai-trouble) |
 
 A check that depends on the last hour clears by itself an hour after the
 cause is gone. `responses` and `speed` live in memory, so a restart clears
@@ -139,13 +139,14 @@ The free database plan is not known to keep restorable backups, so make your
 own, weekly and before every migration:
 
 ```sh
-export RESTORE_DATABASE_URL=postgresql://meridian@127.0.0.1:5434/meridian_restore_check
+export RESTORE_DATABASE_URL=postgresql://meridian:meridian@127.0.0.1:5434/meridian_restore_check
 uv run --project services/api python scripts/db-ops.py backup
 uv run --project services/api python scripts/db-ops.py verify-restore backups/<name>.dump
 uv run --project services/api python scripts/db-ops.py backups   # covered or not?
 ```
 
 `RESTORE_DATABASE_URL` is a scratch database on your own computer; it is
-dropped and recreated. `backups` counts only backups of a remote database.
+dropped and recreated. The client tools must be the server's own version
+([setup](database-operations.md#handling-the-connection-string)). `backups` counts only backups of a remote database.
 
 Restoring one is [described here](database-operations.md#recovery-and-rollback).

@@ -63,8 +63,8 @@ left alone.
   of 20 traders and 4 readers: all 100 accepted, 30 ticks delivered to every
   one (3,000 total), no sequence gaps, no failed requests. The last client saw
   a tick a median 21 ms after the first, 168 ms at worst.
-- An open tab uses one stream, or two on a market page. The default therefore
-  serves about 50–100 simultaneous visitors per process. Past it, clients get
+- An open tab uses one stream, on every page. The default therefore serves
+  about 100 open tabs per process. Past it, clients get
   503 and retry with backoff, and the page says prices are reconnecting.
 - The API process was killed with a browser open on the Next front end. Next
   keeps the browser's connection open when that happens, so the page could not
@@ -80,8 +80,8 @@ left alone.
 These come from the configuration and the providers' plans. **The live
 deployment was not load-tested.**
 
-- One API process shares 512 MB with the Next server. The database pool is 15
-  connections, plus one for live prices. The Aiven plan's own connection limit
+- One API process shares 512 MB with the Next server. `render.yaml` allows the
+  database pool 7 connections, plus one for live prices. The Aiven plan's own connection limit
   must stay above that.
 - The service sleeps after about 15 idle minutes; the next visitor waits about
   50 s. The lifecycle sweep and retention don't run while it sleeps and catch

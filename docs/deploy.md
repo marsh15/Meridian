@@ -10,8 +10,8 @@ are available; the local-verification recipe below proves it.
 
 What this profile deliberately excludes: Kafka, the relay/consumers, and
 Temporal. `SETTLEMENT_MODE=inline` runs settlement in-request (identical
-code path to the worker, ADR 0008), and SSE uses per-client Postgres
-LISTEN, which is correct for exactly one API process. Redis is optional:
+code path to the worker, ADR 0008), and live prices use one
+Postgres LISTEN connection, shared by every client. Redis is optional:
 with `REDIS_URL=""` rate limits use per-process counters, the markets
 cache is bypassed, and streaming uses Postgres. Scale-out notes at the end.
 
@@ -207,11 +207,10 @@ To turn it off again, clear `LLM_BASE_URL`. Trading never depends on it.
 
 ## Scaling past one machine
 
-- A second API process: set `REDIS_URL` (e.g. Upstash) and rate limits
-  and the markets cache become shared, and the SSE tick fan-out moves
-  from per-client Postgres LISTEN to the Redis bridge (ADR 0009) so any
-  instance's clients see every tick. Keep Postgres LISTEN as the
-  origin; Redis is fan-out only.
+- A second API process: set `REDIS_URL` (e.g. Upstash) so that rate limits
+  and the markets cache are shared; without it each process counts on its
+  own. The SSE fan-out then moves from each process's memory to the Redis
+  bridge (ADR 0009). Postgres LISTEN stays the origin; Redis is fan-out only.
 - Event backbone: bring up the compose Kafka + relay + consumers with
   `OTLP_ENDPOINT` pointed at a collector; the outbox contract is
   unchanged.

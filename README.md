@@ -62,6 +62,7 @@ the same code minus Kafka, Temporal, and Redis.
 | Observability | OTel → collector → Prometheus · Tempo · Grafana (order-pipeline dashboard) + k6 load profile |
 | Tests | pytest (API) · Vitest (AMM mirror vs Python fixtures) · Playwright (creator and trader signup → trade → resolve; CI and local) |
 
+New to the code? Start with the [engineering walkthrough](docs/walkthrough.md).
 Decisions are recorded in [docs/adr/](docs/adr/); the phased target
 architecture (Kafka, Temporal, ledger, charts, AI layer) is in
 [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -182,8 +183,8 @@ Dockerfile         single-container production image (Next standalone + API)
   to Redis pub/sub, and SSE clients subscribe there
   ([ADR 0009](docs/adr/0009-redis-layer.md)), so Postgres connections no
   longer scale with open tabs and a second API instance's clients see
-  every tick. Without Redis each client falls back to its own LISTEN
-  connection, which is correct for one instance.
+  every tick. Without Redis each process keeps one LISTEN connection and
+  passes ticks to its clients in memory.
 - Events: the same transaction appends to `outbox_events`; the relay
   publishes those rows to Kafka keyed by market_id (per-market total
   order), and consumer groups build candles, live volume, and analytics

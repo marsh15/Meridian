@@ -79,7 +79,8 @@ late signal can't pay out on it.
 
 ## Reported and hidden markets
 
-Any signed-in reader can report a market, once each. The daily run of the
+Any signed-in reader can report a market. Each has one report per market: sending
+another replaces it, and reopens it if it was dismissed. The daily run of the
 "Live site" workflow fails, and so emails the owner, while a report waits. An operator either
 dismisses the reports or hides the market. Hiding cancels the market first if
 it hasn't resolved, so holders get their money back; the database refuses to
