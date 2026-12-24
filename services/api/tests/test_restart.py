@@ -99,7 +99,9 @@ async def test_killed_while_trading_and_started_again(client, alice, user_client
                         f"SELECT status FROM markets WHERE slug = '{overdue}'") != "closed":
                     await asyncio.sleep(0.2)
             status = await c.get("/api/status")
-            assert status.status_code == 200, status.text
+            crashed = await _scalar("SELECT string_agg(route || ': ' || error, ', ') "
+                                    "FROM app_errors")
+            assert status.status_code == 200, (status.text, crashed)
         # one format for the whole process, uvicorn's own lines included
         assert all("requestId" in json.loads(x) for x in lines), lines[:5]
         assert any(json.loads(x)["logger"] == "uvicorn.error" for x in lines)

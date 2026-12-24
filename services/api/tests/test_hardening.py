@@ -7,6 +7,7 @@ import asyncio
 import json
 import math
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -18,6 +19,13 @@ from app.market_lifecycle import close_market, settle_market
 from app.routers.stream import _market_snapshot
 from app.security import session_digest
 from tests.helpers import creator_post
+
+
+@pytest.fixture
+def one_minute(monkeypatch):
+    """Hold the limiter's clock: a test that crosses into the next minute
+    would start a fresh budget."""
+    monkeypatch.setattr("app.ratelimit.time", SimpleNamespace(time=lambda: 1_000_000.0))
 
 FUTURE = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
 
@@ -193,7 +201,7 @@ async def test_reset_sells_back_and_leaves_market_consistent(client, alice):
     assert rec["balanced"] and rec["userProjectionMatches"]
 
 
-async def test_reset_is_rate_limited(client, alice, fake_redis, monkeypatch):
+async def test_reset_is_rate_limited(client, alice, fake_redis, one_minute, monkeypatch):
     from app.config import settings
 
     monkeypatch.setattr(settings, "account_resets_per_hour", 2)
@@ -385,7 +393,7 @@ async def test_login_unknown_email_is_plain_401(client, alice):
 
 
 async def test_forwarded_header_spoofing_does_not_bypass_limits(
-    client, fake_redis, monkeypatch
+    client, fake_redis, one_minute, monkeypatch
 ):
     from app.config import settings
 
@@ -418,7 +426,9 @@ async def test_proxy_headers_honored_when_trusted(client, fake_redis, monkeypatc
         assert r.status_code == 401  # never limited
 
 
-async def test_untrusted_fly_header_cannot_bypass_render_limits(client, fake_redis, monkeypatch):
+async def test_untrusted_fly_header_cannot_bypass_render_limits(
+    client, fake_redis, one_minute, monkeypatch
+):
     from app.config import settings
 
     monkeypatch.setattr(settings, "auth_requests_per_minute", 2)

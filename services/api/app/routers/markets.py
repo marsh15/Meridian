@@ -990,6 +990,8 @@ async def resolve_market(
         except SettlementPending:
             # accepted, not failed: the workflow holds the signal durably
             fresh = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
+            if fresh is None:
+                raise HTTPException(404, "Market not found.") from None
             response.status_code = 202
             return {"market": market_view(fresh), "settling": True}
         except (SettlementUnavailable, RPCError, OSError) as err:
@@ -1014,6 +1016,8 @@ async def resolve_market(
             raise HTTPException(400, "Market is already resolved.") from err
 
     fresh = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
+    if fresh is None:  # an operator hid it meanwhile
+        raise HTTPException(404, "Market not found.")
     return {"market": market_view(fresh)}
 
 
@@ -1058,7 +1062,8 @@ async def report_market(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Ask an operator to look at a market (docs/market-lifecycle.md). One
-    report per person and market: a second one changes nothing."""
+    report per person and market: sending another replaces it, and counts
+    again if the first was dismissed."""
     async with session.begin():
         # locked, so hiding it waits and then closes this report too
         market_id = (await session.execute(
@@ -1069,7 +1074,8 @@ async def report_market(
             raise HTTPException(404, "Market not found.")
         await session.execute(
             text("INSERT INTO market_reports (market_id, user_id, reason, details) "
-                 "VALUES (:m, :u, :r, :d) ON CONFLICT (market_id, user_id) DO NOTHING"),
+                 "VALUES (:m, :u, :r, :d) ON CONFLICT (market_id, user_id) DO UPDATE SET "
+                 "reason = :r, details = :d, created_at = now(), closed_at = NULL"),
             {"m": market_id, "u": user["id"], "r": body.reason, "d": body.details.strip()},
         )
     return {"ok": True}

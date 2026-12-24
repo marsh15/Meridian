@@ -31,6 +31,7 @@ request_id: ContextVar[str] = ContextVar("request_id", default="-")
 _EDGE_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
 
 WINDOW_S = 3600.0
+UNMATCHED = "unmatched"  # no such address
 # probes would drown the visitors they stand in for
 PROBES = frozenset({"/api/health", "/api/status"})
 # these wait for a model or stay open: neither says the exchange is slow
@@ -74,8 +75,10 @@ def p95(ms: list[float]) -> float:
 
 
 def traffic() -> dict[str, float]:
-    """The last hour, without probes, streams and AI calls."""
-    hits = [h for h in recent() if not _asks_the_model(h) and not is_stream(h.route)]
+    """The last hour, without probes, streams, AI calls and addresses that
+    don't exist: scanners send plenty, and they would dilute the shares."""
+    hits = [h for h in recent() if h.route != UNMATCHED
+            and not _asks_the_model(h) and not is_stream(h.route)]
     return {"requests": len(hits), "failed": sum(h.status >= 500 for h in hits),
             "p95Ms": round(p95([h.ms for h in hits]))}
 
@@ -134,8 +137,21 @@ class RequestLogMiddleware:
             await send(message)
 
         start = time.monotonic()
+
+        async def receive_upload() -> Message:
+            """How long a visitor takes to send the body is their connection's
+            speed, not ours: the clock starts again once it has arrived."""
+            nonlocal start
+            message = await receive()
+            if message["type"] == "http.request" and not message.get("more_body"):
+                start = time.monotonic()
+            return message
+
+        # only POST has a body here, and streams (GET) call receive to notice
+        # that the visitor left
+        upload = receive_upload if scope["method"] == "POST" else receive
         try:
-            await self.app(scope, receive, send_with_id)
+            await self.app(scope, upload, send_with_id)
         except Exception:
             status = status or 500
             raise
@@ -146,7 +162,7 @@ class RequestLogMiddleware:
 
     @staticmethod
     def _note(scope: Scope, status: int, ms: float) -> None:
-        route = getattr(scope.get("route"), "path", "unmatched")
+        route = getattr(scope.get("route"), "path", UNMATCHED)
         probe = route in PROBES
         if not probe:
             _hits.append(Hit(time.monotonic(), scope["method"], route, status, ms))
@@ -166,7 +182,16 @@ class _WithRequestId(logging.Filter):
         return True
 
 
-class JsonFormatter(logging.Formatter):
+# Postgres adds the values of the row it refused, which can be an email
+_ROW_VALUES = re.compile(r"\nDETAIL:.*?(?=\n\[SQL:|\n\n(?:The above|During)|\Z)", re.DOTALL)
+
+
+class TextFormatter(logging.Formatter):
+    def formatException(self, ei) -> str:
+        return _ROW_VALUES.sub("\nDETAIL: (left out)", super().formatException(ei))
+
+
+class JsonFormatter(TextFormatter):
     def format(self, record: logging.LogRecord) -> str:
         line = {
             "time": self.formatTime(record, "%Y-%m-%dT%H:%M:%S") + f".{int(record.msecs):03d}Z",
@@ -189,7 +214,7 @@ def setup_logging() -> None:
     service log is the only monitoring a deploy without a collector has."""
     handler = logging.StreamHandler()
     handler.addFilter(_WithRequestId())
-    handler.setFormatter(JsonFormatter() if settings.log_format == "json" else logging.Formatter(
+    handler.setFormatter(JsonFormatter() if settings.log_format == "json" else TextFormatter(
         "%(asctime)s %(levelname)s [%(name)s] [%(request_id)s] %(message)s"))
     logging.basicConfig(handlers=[handler])
     logging.getLogger("meridian").setLevel(logging.INFO)

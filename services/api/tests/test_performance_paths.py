@@ -7,7 +7,7 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 
 from app.db import SessionFactory, engine
@@ -165,14 +165,26 @@ async def test_candles_open_and_close_follow_time_not_id(client, alice):
 
 
 async def test_chart_markers_use_the_lifecycle_index(client, alice):
+    """Explains the statement the chart really sends, not a copy of it."""
+    slug, sent = await _market(), []
+
+    def note(_conn, _cursor, statement, parameters, *_):
+        if "FROM outbox_events" in statement:
+            sent.append((statement, parameters))
+
+    event.listen(engine.sync_engine, "before_cursor_execute", note)
+    try:
+        assert (await client.get(f"/api/markets/{slug}/candles?range=1d")).status_code == 200
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", note)
+    [(statement, parameters)] = sent
     async with engine.connect() as conn:
-        await conn.execute(text("SET enable_seqscan = off"))
-        plan = "\n".join((await conn.execute(text(
-            "EXPLAIN SELECT event_type, created_at FROM outbox_events WHERE aggregate = 'market:x' "
-            "AND event_type IN ('MarketCreated', 'MarketClosed', 'MarketResolved', "
-            "'MarketCancelled') ORDER BY created_at"))).scalars())
+        await conn.execute(text("SET LOCAL enable_seqscan = off"))
+        plan = "\n".join((await conn.exec_driver_sql(
+            f"EXPLAIN {statement}", parameters)).scalars())
         await conn.rollback()
-    assert "ix_outbox_events_lifecycle" in plan
+    # the condition too: scanning the whole index would also name it
+    assert "ix_outbox_events_lifecycle" in plan and "Index Cond: (aggregate = " in plan, plan
 
 
 # -------------------------- relay and consumers -----------------------------

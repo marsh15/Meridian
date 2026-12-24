@@ -95,6 +95,8 @@ async def test_refused_and_abandoned_requests_give_their_connection_back(client,
         ("POST", "/api/auth/signup", {"email": alice["email"], "password": "secret1"}, 409),
         ("GET", "/api/markets/missing", None, 404),
         ("GET", "/api/users/id/999", None, 404),
+        ("GET", "/api/users/id/abc", None, 404),
+        ("GET", "/api/users/id/99999999999", None, 404),
     ]
     size = engine.pool.size() + engine.pool._max_overflow
     # more refusals than the pool has connections: a leak would hang here
@@ -126,7 +128,8 @@ async def test_refused_and_abandoned_requests_give_their_connection_back(client,
     assert r.status_code == 200, r.text
 
 
-async def test_lifecycle_loop_recovers_when_the_database_comes_back(monkeypatch):
+async def test_lifecycle_loop_recovers_when_the_database_comes_back(client, monkeypatch):
+    # `client` cleans up: the failures below are recorded in app_errors
     calls = 0
     recovered = asyncio.Event()
 

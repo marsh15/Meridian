@@ -140,3 +140,12 @@ async def test_snapshot_timeout_releases_connection(client, monkeypatch):
         with pytest.raises(TimeoutError):
             await _market_snapshot("missing")
     assert engine.pool.checkedout() == baseline
+
+
+@pytest.mark.parametrize("method, path, status", [
+    ("GET", "/api/no-such-route", 404), ("DELETE", "/api/markets", 405),
+])
+async def test_an_unknown_route_answers_in_the_api_error_shape(client, method, path, status):
+    r = await client.request(method, path)
+    assert r.status_code == status
+    assert list(r.json()) == ["error"]

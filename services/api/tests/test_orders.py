@@ -6,8 +6,10 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import asyncpg
+from sqlalchemy import text
 
 from app.config import settings
+from app.db import engine
 from tests.helpers import creator_post
 
 FUTURE = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
@@ -200,3 +202,20 @@ async def test_trade_fires_sse_notify_on_commit(client, alice):
         assert data["seq"] == 1
     finally:
         await conn.close()
+
+
+async def test_the_days_change_starts_at_the_opening_price(client, alice):
+    slug = (await _create_market(client))["slug"]
+    r = await client.post(f"/api/markets/{slug}/orders", json={
+        "side": "yes", "action": "buy", "dollarsCents": 10_000})
+    price = r.json()["market"]["price"]
+    assert price > 50
+    # younger than a day: since it opened
+    assert (await client.get(f"/api/markets/{slug}")).json()["market"]["change24h"] == price - 50
+    async with engine.begin() as conn:
+        await conn.execute(text(
+            "INSERT INTO price_history (market_id, price_cents, created_at) "
+            "SELECT id, p, now() - h * interval '1 hour' FROM markets, "
+            "(VALUES (20, 90), (40, 30)) v(p, h) WHERE slug = :s"), {"s": slug})
+    # older: since the last price before then
+    assert (await client.get(f"/api/markets/{slug}")).json()["market"]["change24h"] == price - 40

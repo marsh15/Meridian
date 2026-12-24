@@ -28,8 +28,11 @@ _client: Client | None = None
 async def _get_client() -> Client:
     global _client
     if _client is None:
-        _client = await Client.connect(
-            settings.temporal_address, namespace=settings.temporal_namespace)
+        try:
+            _client = await Client.connect(
+                settings.temporal_address, namespace=settings.temporal_namespace)
+        except RuntimeError as err:  # what the SDK raises when nothing answers
+            raise SettlementUnavailable(f"Could not reach Temporal: {err}") from err
     return _client
 
 

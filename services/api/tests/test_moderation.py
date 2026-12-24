@@ -1,16 +1,20 @@
 """Reports, hidden markets, the error log and /api/status."""
 
 import asyncio
+import json
 
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from app import admin
-from app.db import engine
+from app import admin, error_log
+from app.db import SessionFactory, engine
 from app.main import app
+from app.outbox_cleanup import purge_published
 from app.routers.markets import reset_categories_memo
 from app.routers.status import reset_status_memo
+from consumers import analytics
+from relay.main import build_message, claim_batch
 from tests.test_market_cancel import (
     _assert_books_balanced,
     _balance,
@@ -69,6 +73,12 @@ async def test_reports_count_once_per_person_and_can_be_dismissed(
     assert "dismissed 1 report(s)" in capsys.readouterr().out
     await run_admin("reports")
     assert "no open reports" in capsys.readouterr().out
+
+    # the reader is thanked for this one too, so it has to arrive
+    assert (await _report(ca, slug, reason="personal", details="my address")).status_code == 200
+    await run_admin("reports")
+    assert "personal" in (shown := capsys.readouterr().out) and "my address" in shown
+    assert await _scalar("SELECT COUNT(*) FROM market_reports") == 1
     assert (await client.get(f"/api/markets/{slug}")).status_code == 200
 
 
@@ -200,6 +210,59 @@ async def test_forget_reaches_other_peoples_stored_answers_and_nobody_elses_hist
     # Bob's trade, whatever the event called him
     assert await _scalar("SELECT payload->>'trader' FROM outbox_events "
                          "WHERE event_type = 'TradeExecuted'") == "Alice"
+
+
+async def test_forget_reaches_the_facts_after_their_events_are_purged(
+        client, alice, bob, user_client, run_admin):
+    slug = (await _create_market())["slug"]
+    for who in ("alice", "bob"):
+        c = await user_client(f"{who}@test.io")
+        r = await c.post(f"/api/markets/{slug}/orders",
+                         json={"side": "yes", "action": "buy", "dollarsCents": 1000})
+        assert r.status_code == 200, r.text
+    async with SessionFactory() as session, session.begin():
+        for row in await claim_batch(session):
+            await analytics.handle(session, json.loads(json.dumps(build_message(row))))
+        await session.execute(
+            text("UPDATE outbox_events SET published_at = now() - interval '8 days'"))
+    await purge_published()
+    assert await _scalar("SELECT COUNT(*) FROM outbox_events "
+                         "WHERE event_type = 'TradeExecuted'") == 0
+    assert await run_admin("forget", str(alice["id"])) == 0
+    assert await _scalar("SELECT string_agg(trader, ',' ORDER BY occurred_at) FROM trade_facts") \
+        == f"Deleted trader {alice['id']},Bob"
+
+
+async def test_a_reset_that_waited_for_forget_does_not_write_the_old_name(
+        client, alice, user_client, monkeypatch):
+    slug = (await _create_market())["slug"]
+    ca = await user_client("alice@test.io")
+    await ca.post(f"/api/markets/{slug}/orders",
+                  json={"side": "yes", "action": "buy", "dollarsCents": 1000})
+    async with engine.connect() as conn:  # the operator's command, not yet committed
+        await conn.execute(text("UPDATE users SET display_name = 'Deleted trader' WHERE id = :u"),
+                           {"u": alice["id"]})
+        reset = asyncio.create_task(ca.post("/api/account/reset"))
+        async with asyncio.timeout(10):
+            while not await _scalar("SELECT COUNT(*) FROM pg_stat_activity "
+                                    "WHERE wait_event_type = 'Lock' "
+                                    "AND datname = current_database()"):
+                await asyncio.sleep(0.02)
+        await conn.commit()
+    assert (await reset).status_code == 200
+    assert await _scalar("SELECT payload->>'trader' FROM outbox_events "
+                         "WHERE payload->>'action' = 'sell'") == "Deleted trader"
+
+
+async def test_browser_reports_cannot_crowd_a_real_crash_off_the_list(run_admin, capsys):
+    await error_log.save("GET /api/portfolio", "KeyError")
+    async with engine.begin() as conn:
+        await conn.execute(text("INSERT INTO app_errors (route, error) "
+                                "SELECT 'browser home', 'E' || n FROM generate_series(1, 60) n"))
+    assert await run_admin("errors") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "GET /api/portfolio" in lines[0]
+    assert len(lines) == 51
 
 
 async def test_hiding_tells_open_pages(client, monkeypatch):

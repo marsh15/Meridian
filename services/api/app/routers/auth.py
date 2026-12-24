@@ -63,7 +63,9 @@ async def _set_session_cookie(response: JSONResponse, user_id: int, session: Asy
 MAX_PASSWORD_LEN = 128
 
 
-SIGNUP_CONFLICT = "Unable to create account. Try other details or sign in."
+# the same words whichever it is, so the answer doesn't single out an email
+SIGNUP_CONFLICT = ("Unable to create account: the email or display name is already in use. "
+                   "Try another name, or sign in.")
 
 
 def normalize_name(value: str) -> str:
@@ -211,10 +213,11 @@ async def reset_account(
                  "WHERE p.user_id = :u AND p.shares > 0 ORDER BY m.id FOR UPDATE OF m"),
             {"u": user["id"]},
         )).scalars())
-        current = (await session.execute(
-            text("SELECT balance_cents FROM users WHERE id = :id FOR UPDATE"),
+        # the name too: `app.admin forget` may have replaced it while we waited
+        current, display_name = (await session.execute(
+            text("SELECT balance_cents, display_name FROM users WHERE id = :id FOR UPDATE"),
             {"id": user["id"]},
-        )).scalar_one()
+        )).one()
         positions = (await session.execute(
             text("SELECT p.market_id, p.side, p.shares, m.slug, m.question, m.q_yes, m.q_no, "
                  "m.status, m.closes_at "
@@ -280,7 +283,7 @@ async def reset_account(
                 payload={"slug": p["slug"], "seq": seq_row.event_seq, "side": p["side"],
                          "action": "sell", "shares": float(p["shares"]),
                          "priceCents": price_cents, "amountCents": amount_cents,
-                         "trader": user["display_name"], "idempotencyKey": None},
+                         "trader": display_name, "idempotencyKey": None},
                 notify={"type": "tick", "slug": p["slug"], "seq": seq_row.event_seq,
                         "price": price_after,
                         "status": market_status(p["status"], p["closes_at"]), "outcome": None},

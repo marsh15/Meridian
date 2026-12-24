@@ -16,9 +16,13 @@ MARKET_SELECT_SQL = """
       u.display_name AS creator_name,
       activity.trade_volume_cents,
       activity.trade_traders,
-      (SELECT price_cents FROM price_history h
-         WHERE h.market_id = m.id AND h.created_at <= now() - interval '24 hours'
-         ORDER BY h.created_at DESC, h.id DESC LIMIT 1) AS price_24h_ago
+      -- a market younger than a day has moved since it opened
+      COALESCE(
+        (SELECT price_cents FROM price_history h
+           WHERE h.market_id = m.id AND h.created_at <= now() - interval '24 hours'
+           ORDER BY h.created_at DESC, h.id DESC LIMIT 1),
+        (SELECT price_cents FROM price_history h WHERE h.market_id = m.id
+           ORDER BY h.created_at, h.id LIMIT 1)) AS price_24h_ago
     FROM markets m
     LEFT JOIN users u ON u.id = m.creator_id
     CROSS JOIN LATERAL (

@@ -27,7 +27,8 @@ async def connect() -> Client:
                 settings.temporal_address, namespace=settings.temporal_namespace)
             log.info("connected to temporal at %s", settings.temporal_address)
             return client
-        except (RPCError, OSError) as err:
+        # RuntimeError is what the SDK raises when nothing answers
+        except (RPCError, OSError, RuntimeError) as err:
             log.warning("temporal unreachable (attempt %d/30): %s", attempt + 1, err)
             await asyncio.sleep(2)
     raise SystemExit(f"could not reach temporal at {settings.temporal_address}")

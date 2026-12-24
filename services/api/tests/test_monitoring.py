@@ -1,13 +1,16 @@
 """What the operator is told: the request log, the traffic window, and each
 check of /api/status going red for its own reason and no other."""
 
+import asyncio
 import io
 import json
 import logging
+import sys
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from app import error_log, market_lifecycle, request_log, retention
 from app.config import settings
@@ -111,7 +114,22 @@ async def test_failing_and_slow_answers_need_enough_traffic_to_count(client):
     # open streams and model calls are slow by nature
     _served(60, "/api/markets/{slug}/stream", ms=600_000)
     _served(60, "/api/markets/{slug}/brief", ms=30_000, method="POST")
+    # and an address that doesn't exist says nothing about the ones that do
+    _served(60, request_log.UNMATCHED, code=404, ms=9000, method="POST")
     assert await _failing(client) == set()
+
+
+async def test_a_slow_upload_is_not_a_slow_answer(client):
+    async def upload():
+        yield b'{"page": "nowhere",'
+        await asyncio.sleep(2)
+        yield b'"error": "no type"}'
+
+    # refused without any work, so the time taken is the upload's or nothing
+    r = await client.post("/api/client-errors", content=upload(),
+                          headers={"Content-Type": "application/json"})
+    assert r.status_code == 400
+    assert request_log.recent()[-1].ms < 1500
 
 
 async def test_an_hour_later_the_window_is_clean(client, monkeypatch):
@@ -248,3 +266,17 @@ async def test_a_rejected_value_is_not_logged(client, caplog):
         r = await client.get("/api/users/private%00name")
     assert r.status_code == 400
     assert "GET /api/users/{name}" in caplog.text and "private" not in caplog.text
+
+
+async def test_the_values_of_a_refused_row_are_not_logged(alice):
+    for formatter in (request_log.JsonFormatter(), request_log.TextFormatter()):
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text(
+                    "INSERT INTO users (email, password_hash, display_name) "
+                    "SELECT email, 'x', 'Someone' FROM users WHERE id = :id"), {"id": alice["id"]})
+        except IntegrityError:
+            record = logging.LogRecord("x", logging.ERROR, "", 0, "failed", None, sys.exc_info())
+        line = formatter.format(record)
+        assert "alice@test.io" not in line
+        assert "users_email" in line and "INSERT INTO users" in line  # still says what broke

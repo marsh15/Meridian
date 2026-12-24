@@ -4,11 +4,12 @@ import logging
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError
+from starlette.exceptions import HTTPException
 
 from app.config import settings
 from app.error_log import record_error, route_of
@@ -92,6 +93,7 @@ app.include_router(intel.router)
 app.include_router(status.router)
 
 
+# Starlette's class, which FastAPI's extends: unknown routes raise it too
 @app.exception_handler(HTTPException)
 async def http_error(_request: Request, exc: HTTPException) -> JSONResponse:
     # exc.headers carries things like Retry-After on 429s

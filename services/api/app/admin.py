@@ -30,6 +30,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.db import SessionFactory, engine
+from app.error_log import BROWSER
 from app.intel.provider import LLMError, chat_json
 from app.intel.retrieval import news_search, wiki_background
 from app.intel.usage import used
@@ -125,7 +126,9 @@ async def _forget(user_id: int) -> None:
             "DELETE FROM sessions WHERE user_id = :id",
             "DELETE FROM idempotency_keys WHERE user_id = :id",
             "UPDATE market_reports SET details = '' WHERE user_id = :id",
-            f"UPDATE trade_facts SET trader = :name WHERE outbox_id IN ({theirs})",
+            # matched to the trade itself: the event behind it is purged in days
+            "UPDATE trade_facts f SET trader = :name FROM trades t WHERE t.user_id = :id "
+            "AND f.market_id = t.market_id AND f.occurred_at = t.created_at",
             "UPDATE outbox_events SET payload = "
             "jsonb_set(payload, '{trader}', to_jsonb(CAST(:name AS text))) "
             f"WHERE id IN ({theirs})",
@@ -142,9 +145,16 @@ async def _forget(user_id: int) -> None:
 
 async def _errors() -> None:
     async with SessionFactory() as session:
+        # Fifty of each kind, ours first: anyone can send a browser report, and
+        # enough of them would push a real crash off a shared list.
         rows = (await session.execute(
-            text("SELECT route, error, COUNT(*) AS n, MAX(created_at) AS last "
-                 "FROM app_errors GROUP BY route, error ORDER BY last DESC LIMIT 50")
+            text("SELECT * FROM (SELECT g.*, ROW_NUMBER() OVER "
+                 "(PARTITION BY browser ORDER BY last DESC) AS place FROM "
+                 "(SELECT route, error, starts_with(route, :browser) AS browser, "
+                 "COUNT(*) AS n, MAX(created_at) AS last "
+                 "FROM app_errors GROUP BY route, error) g) ranked "
+                 "WHERE place <= 50 ORDER BY browser, place"),
+            {"browser": BROWSER},
         )).mappings().all()
     if not rows:
         print("no unhandled errors in the last 30 days")
