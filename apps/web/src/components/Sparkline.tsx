@@ -25,8 +25,7 @@ export default function Sparkline({
       width={w}
       height={h}
       viewBox={`0 0 ${w} ${h}`}
-      role="img"
-      aria-label="Price trend"
+      aria-hidden="true"
     >
       <polyline
         points={pts.join(" ")}

@@ -61,3 +61,14 @@ per-client fallback.
   cancellation-safe primitive.
 - Tests inject `fakeredis`; the rest of the suite runs with
   `REDIS_URL=""`, which doubles as the permanent fail-open coverage.
+
+## Amendment (2026-12-23): what the fallbacks do now
+
+Two fallbacks above were replaced after this was written; the rule that Redis
+may disappear stands.
+
+- Rate limits no longer fail open. Without Redis each process counts in memory,
+  with the same limits and the same 429.
+- Clients no longer hold a LISTEN connection each. A process keeps one and
+  hands ticks to its clients in memory (`app/fanout.py`), so connections don't
+  grow with open tabs in either mode.

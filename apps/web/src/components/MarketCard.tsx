@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { fmtVol, fmtDate } from "@/lib/format";
+import { changeLabel, fmtVol, fmtCloseDate } from "@/lib/format";
 import type { MarketCardData } from "@meridian/contracts";
 import Sparkline from "./Sparkline";
 
@@ -10,13 +10,14 @@ export default function MarketCard({
   market: MarketCardData;
   index?: number;
 }) {
-  const up = market.change24h >= 0;
+  const change = changeLabel(market.change24h);
   const resolved = market.status === "resolved";
+  const settled = resolved || market.status === "cancelled";
 
   return (
     <Link
       href={`/market/${market.slug}`}
-      className={`card market-card ${resolved ? "is-resolved" : ""}`}
+      className={`card market-card ${settled ? "is-resolved" : ""}`}
       style={{ animationDelay: `${Math.min(index, 10) * 40}ms` }}
     >
       <div className="mc-top">
@@ -25,10 +26,12 @@ export default function MarketCard({
           <span className="badge resolved">
             Resolved {market.outcome === "yes" ? "YES" : "NO"}
           </span>
+        ) : market.status === "cancelled" ? (
+          <span className="badge cancelled">Cancelled</span>
+        ) : market.status === "closed" ? (
+          <span className="badge closed">Closed</span>
         ) : (
-          <span className={`badge ${up ? "up" : "down"}`}>
-            {up ? "▲" : "▼"} {Math.abs(market.change24h)}¢
-          </span>
+          <span className={`badge ${change.dir}`}>{change.text}</span>
         )}
       </div>
 
@@ -44,8 +47,13 @@ export default function MarketCard({
         </div>
         <div className="mc-meta">
           <b>{fmtVol(market.volumeCents)}</b> vol
-          <br />
-          Ends {fmtDate(market.closesAt)}
+          {/* a settled market can carry a date still to come: it says nothing */}
+          {!settled && (
+            <>
+              <br />
+              Ends {fmtCloseDate(market.closesAt)}
+            </>
+          )}
         </div>
       </div>
     </Link>

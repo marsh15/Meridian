@@ -35,7 +35,7 @@ worker: ## Temporal lifecycle worker (needs make db up)
 	cd services/api && uv run python -m worker
 
 api: ## API only, with reload (assumes Postgres is up: make db)
-	cd services/api && uv run uvicorn app.main:app --reload --port $(API_PORT)
+	cd services/api && EXPOSE_API_DOCS=true uv run uvicorn app.main:app --no-proxy-headers --reload --port $(API_PORT)
 
 web: ## Web only (assumes the API is running)
 	cd apps/web && pnpm dev

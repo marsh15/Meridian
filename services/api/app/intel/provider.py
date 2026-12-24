@@ -8,6 +8,7 @@ models (qwen3, deepseek-r1) wrap output in <think> blocks; those are
 stripped before parsing.
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -26,6 +27,20 @@ class LLMError(Exception):
 
 class LLMNotConfigured(LLMError):
     pass
+
+
+class LLMUnavailable(LLMError):
+    """The endpoint couldn't be reached or refused the call: nothing was
+    generated, so it doesn't count against anyone's limit."""
+
+
+class LLMTimeout(LLMError):
+    pass
+
+
+# refusals that happen before any generation: bad key, no credit, unknown
+# model, throttled, overloaded
+_REFUSED = frozenset({401, 402, 403, 404, 408, 429, 500, 502, 503, 504, 529})
 
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
@@ -58,8 +73,26 @@ def _extract_json(content: str) -> dict[str, Any]:
     return data
 
 
+def _log_tokens(usage: Any) -> None:
+    """What a hosted model bills by. Not every endpoint reports it."""
+    if isinstance(usage, dict):
+        log.info("model call: model=%s tokens_in=%s tokens_out=%s", settings.llm_model,
+                 usage.get("prompt_tokens"), usage.get("completion_tokens"))
+
+
 async def chat_json(messages: list[dict[str, str]], *, max_tokens: int = 1400) -> dict:
-    """messages → parsed JSON object. Raises LLMNotConfigured / LLMError."""
+    """messages → parsed JSON object. Raises an LLMError subclass.
+
+    LLM_TIMEOUT_S bounds the whole call: httpx's own timeout restarts with
+    every byte and every attempt."""
+    try:
+        async with asyncio.timeout(settings.llm_timeout_s):
+            return await _chat_json(messages, max_tokens)
+    except TimeoutError as err:
+        raise LLMTimeout(f"no answer within {settings.llm_timeout_s:.0f}s") from err
+
+
+async def _chat_json(messages: list[dict[str, str]], max_tokens: int) -> dict:
     if not settings.llm_base_url:
         raise LLMNotConfigured("LLM_BASE_URL is not set")
 
@@ -86,16 +119,22 @@ async def chat_json(messages: list[dict[str, str]], *, max_tokens: int = 1400) -
         for attempt in (1, 2):
             try:
                 resp = await client.post(url, headers=headers, json=body)
+            except httpx.ReadTimeout as err:
+                raise LLMTimeout("model stopped answering") from err
             except httpx.HTTPError as err:
-                raise LLMError(f"LLM endpoint unreachable: {err}") from err
+                raise LLMUnavailable(f"LLM endpoint unreachable: {err!r}") from err
             if resp.status_code == 400 and attempt == 1 and "response_format" in body:
                 # gateway/model rejects json_object — try plain completion
                 body = {k: v for k, v in body.items() if k != "response_format"}
                 continue
+            if resp.status_code in _REFUSED:
+                raise LLMUnavailable(f"LLM refused with {resp.status_code}: {resp.text[:200]}")
             if resp.status_code != 200:
                 raise LLMError(f"LLM returned {resp.status_code}: {resp.text[:200]}")
             try:
-                message = resp.json()["choices"][0]["message"]
+                answer = resp.json()
+                _log_tokens(answer.get("usage"))
+                message = answer["choices"][0]["message"]
                 content = message.get("content") or ""
                 # reasoning models (qwen3-style) can starve `content` while
                 # filling a separate reasoning field; it's still our best

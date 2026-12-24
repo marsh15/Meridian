@@ -3,6 +3,7 @@ of the Express endpoints in server/index.js. Trades serialize on row locks
 (market → user → position) inside one transaction; every fill writes a
 transactional-outbox event and fires pg_notify for the SSE stream."""
 
+import asyncio
 import hashlib
 import itertools
 import json
@@ -14,27 +15,29 @@ import string
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from time import perf_counter
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import ledger, metrics
-from app.amm import B, opening_q, price_yes, proceeds_for_shares, shares_for_dollars
+from app.amm import B, opening_q, price_yes, sell_cents, shares_for_dollars
 from app.config import CATEGORIES, settings
 from app.db import get_session
 from app.deps import current_user, require_user
 from app.events import record_event
-from app.ratelimit import create_market_limit, order_limit
+from app.ratelimit import aggregate_limit, create_market_limit, order_limit, report_limit
 from app.redis import (
     MARKETS_CACHE_KEY,
     cache_get_json,
     cache_set_json,
     invalidate_markets_cache,
 )
-from app.views import decimal_shares, market_view, select_market
+from app.schema_gate import missing_migration
+from app.views import decimal_shares, market_card, market_view, select_market
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +55,10 @@ def market_slug(question: str) -> str:
 
 
 async def load_market(session: AsyncSession, where: str, params: dict) -> Any | None:
+    """One market, or None. A hidden market (app.admin hide) doesn't exist for
+    any route: it has already paid out or refunded everyone."""
     row = (await session.execute(select_market(where), params)).first()
-    return row._mapping if row else None
+    return row._mapping if row and row.hidden_at is None else None
 
 
 # ------------------------- keyset pagination pages --------------------------
@@ -86,7 +91,8 @@ async def _trades_page(
     next_before = rows[-1]["id"] if has_more and rows else None
     trades = [
         {
-            "id": t["id"], "trader": t["display_name"], "side": t["side"],
+            "id": t["id"], "trader": t["display_name"], "traderId": t["user_id"],
+            "side": t["side"],
             "action": t["action"], "shares": decimal_shares(t["shares"]),
             "priceCents": t["price_cents"], "amountCents": int(t["amount_cents"]),
             "at": t["created_at"].isoformat(),
@@ -122,32 +128,159 @@ async def _history_page(
 # ------------------------------ list + create ------------------------------
 
 
-@router.get("/markets")
-async def list_markets(session: AsyncSession = Depends(get_session)) -> dict:
-    # the hot read (home-page poll): every market plus its full price
-    # history. Served from Redis for cache_ttl_seconds — ticks keep clients
-    # live over SSE, so a couple of seconds of list staleness is invisible.
-    if (cached := await cache_get_json(MARKETS_CACHE_KEY)) is not None:
-        return cached
-    rows = (await session.execute(select_market(" ORDER BY m.created_at DESC"))).mappings().all()
+MARKETS_PAGE_DEFAULT, MARKETS_PAGE_MAX = 60, 100
+SPARKLINE_POINTS = 32  # drawn 96px wide: more points are not visible
+SEARCH_MAX_TOKENS = 8
+
+
+async def _market_cards(session: AsyncSession, rows: Any) -> list[dict]:
+    """Card views for these market rows, with recent prices oldest-first."""
     history = (
         await session.execute(
-            text("SELECT market_id, price_cents FROM price_history "
-                 "ORDER BY market_id, created_at, id")
+            text("""
+                SELECT ids.id AS market_id, h.price_cents
+                FROM unnest(CAST(:ids AS int[])) AS ids(id) CROSS JOIN LATERAL (
+                    SELECT price_cents, created_at, id FROM price_history
+                    WHERE market_id = ids.id ORDER BY created_at DESC, id DESC LIMIT :n
+                ) h ORDER BY ids.id, h.created_at, h.id
+            """),
+            {"ids": [m["id"] for m in rows], "n": SPARKLINE_POINTS},
         )
     ).mappings().all()
     by_market: dict[int, list[int]] = {}
     for h in history:
         by_market.setdefault(h["market_id"], []).append(h["price_cents"])
+    return [market_card(m, by_market.get(m["id"], [])) for m in rows]
+
+
+@router.get("/markets")
+async def list_markets(
+    limit: int = Query(MARKETS_PAGE_DEFAULT, ge=1, le=MARKETS_PAGE_MAX),
+    cursor: str | None = Query(None, max_length=80),
+    category: str | None = Query(None, max_length=40),
+    q: str | None = Query(None, max_length=100),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Newest-first page of markets. `nextCursor` (the last slug) continues
+    the walk by (created_at, id), so a market opened meanwhile can't shift
+    it. `q` matches when every word appears in the question, ticker or
+    category."""
+    tokens = (q or "").lower().split()[:SEARCH_MAX_TOKENS]
+    # the hot read (every page's first request): the unfiltered first page.
+    # Served from Redis for cache_ttl_seconds — ticks keep clients live over
+    # SSE, so a couple of seconds of list staleness is invisible.
+    hot = limit == MARKETS_PAGE_DEFAULT and not (cursor or category or tokens)
+    if hot and (cached := await cache_get_json(MARKETS_CACHE_KEY)) is not None:
+        return cached
+
+    where = ["m.hidden_at IS NULL"]
+    params: dict[str, Any] = {"lim": limit + 1}
+    if cursor:
+        where.append("(m.created_at, m.id) < "
+                     "(SELECT c.created_at, c.id FROM markets c WHERE c.slug = :cursor)")
+        params["cursor"] = cursor
+    if category:
+        where.append("m.category = :category")
+        params["category"] = category
+    for i, token in enumerate(tokens):
+        # strpos, not LIKE: % and _ in a search are just characters
+        where.append(
+            f"strpos(lower(m.question || ' ' || m.ticker || ' ' || m.category), :q{i}) > 0")
+        params[f"q{i}"] = token
+    clause = f" WHERE {' AND '.join(where)}"
+    rows = (await session.execute(
+        select_market(clause + " ORDER BY m.created_at DESC, m.id DESC LIMIT :lim"), params
+    )).mappings().all()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
     payload = {
-        "markets": [market_view(m, history=by_market.get(m["id"], [])) for m in rows]
+        "markets": await _market_cards(session, rows),
+        "nextCursor": rows[-1]["slug"] if has_more else None,
     }
-    await cache_set_json(MARKETS_CACHE_KEY, payload, settings.cache_ttl_seconds)
+    if hot:
+        await cache_set_json(MARKETS_CACHE_KEY, payload, settings.cache_ttl_seconds)
+    return payload
+
+
+# exchange-wide totals need every market's volume, so this one is memoized
+# in-process (it must be cheap without Redis too); a create clears it
+CATEGORIES_TTL_S = 10.0
+CATEGORY_TOP = 3
+_categories_memo: tuple[float, dict] | None = None
+_categories_lock = asyncio.Lock()
+
+
+def reset_categories_memo() -> None:
+    global _categories_memo
+    _categories_memo = None
+
+
+@router.get("/categories")
+async def list_categories(session: AsyncSession = Depends(get_session)) -> dict:
+    """Per-category totals over every market, each with its biggest markets
+    by volume. The paged list can't answer either from one page."""
+    if (fresh := _fresh_categories()) is not None:
+        return fresh
+    async with _categories_lock:  # an expiry costs one recompute, not one per viewer
+        return _fresh_categories() or await _load_categories(session)
+
+
+def _fresh_categories() -> dict | None:
+    if _categories_memo is not None and perf_counter() < _categories_memo[0]:
+        return _categories_memo[1]
+    return None
+
+
+async def _load_categories(session: AsyncSession) -> dict:
+    global _categories_memo
+    totals = (
+        await session.execute(
+            text("""
+                WITH activity AS (
+                    SELECT market_id, SUM(amount_cents) AS cents, COUNT(DISTINCT user_id) AS traders
+                    FROM trades GROUP BY market_id
+                ), ranked AS (
+                    SELECT m.id, m.category,
+                           m.seed_volume_cents + COALESCE(a.cents, 0) AS cents,
+                           m.seed_traders + COALESCE(a.traders, 0) AS traders,
+                           row_number() OVER (
+                               PARTITION BY m.category
+                               ORDER BY m.seed_volume_cents + COALESCE(a.cents, 0) DESC, m.id DESC
+                           ) AS rank
+                    FROM markets m LEFT JOIN activity a ON a.market_id = m.id
+                    WHERE m.hidden_at IS NULL
+                )
+                SELECT category, COUNT(*) AS count, SUM(cents) AS cents, SUM(traders) AS traders,
+                       array_agg(id ORDER BY rank) FILTER (WHERE rank <= :top) AS top_ids
+                FROM ranked GROUP BY category ORDER BY SUM(cents) DESC, category
+            """),
+            {"top": CATEGORY_TOP},
+        )
+    ).mappings().all()
+    ids = [i for c in totals for i in c["top_ids"]]
+    rows = (await session.execute(
+        select_market(" WHERE m.id = ANY(CAST(:ids AS int[])) AND m.hidden_at IS NULL"),
+        {"ids": ids},
+    )).mappings().all()
+    cards = dict(zip((m["id"] for m in rows), await _market_cards(session, rows), strict=True))
+    payload = {
+        "categories": [
+            {
+                "name": c["category"], "count": int(c["count"]), "volumeCents": int(c["cents"]),
+                "traders": int(c["traders"]),
+                "top": [cards[i] for i in c["top_ids"] if i in cards],
+            }
+            for c in totals
+        ]
+    }
+    _categories_memo = (perf_counter() + CATEGORIES_TTL_S, payload)
     return payload
 
 
 MAX_DESCRIPTION_LEN = 2000
 MAX_RESOLUTION_LEN = 2000
+# keeps closes_at + the abandonment window inside the calendar
+MAX_CLOSE_YEAR = 2099
 
 
 class CreateMarketBody(BaseModel):
@@ -186,6 +319,8 @@ async def create_market(
         raise HTTPException(400, "A valid close date is required.") from err
     if close < datetime.now(UTC):
         raise HTTPException(400, "Close date must be in the future.")
+    if close.year > MAX_CLOSE_YEAR:
+        raise HTTPException(400, f"Close date must be in {MAX_CLOSE_YEAR} or earlier.")
     p = body.initialYes
     if p is None or not float(p).is_integer() or not 5 <= p <= 95:
         raise HTTPException(400, "Opening YES price must be 5–95¢.")
@@ -193,8 +328,6 @@ async def create_market(
     q_yes, q_no = opening_q(int(p))
 
     # random 4-char suffixes collide rarely; retry instead of 500ing on one
-    from sqlalchemy.exc import IntegrityError
-
     for _ in range(3):
         slug = market_slug(q)
         ticker = (
@@ -237,6 +370,7 @@ async def create_market(
     # 2s-TTL entry would hide it (post-commit purge; concurrent refills
     # between commit and purge are killed by the delete too)
     await invalidate_markets_cache()
+    reset_categories_memo()
     return {
         "market": market_view(
             {**m, "creator_name": user["display_name"], "trade_volume_cents": 0,
@@ -267,7 +401,7 @@ async def market_detail(
     )
     holders = (
         await session.execute(
-            text("SELECT p.side, p.shares, u.display_name FROM positions p "
+            text("SELECT p.side, p.shares, p.user_id, u.display_name FROM positions p "
                  "JOIN users u ON u.id = p.user_id "
                  "WHERE p.market_id = :m AND p.shares > 0.004 "
                  "ORDER BY p.shares DESC LIMIT 6"),
@@ -296,7 +430,7 @@ async def market_detail(
             tradesNextBeforeId=trades_next,
             historyNextBeforeId=history_next,
             holders=[
-                {"trader": h["display_name"], "side": h["side"],
+                {"trader": h["display_name"], "traderId": h["user_id"], "side": h["side"],
                  "shares": round(float(h["shares"]), 1)}
                 for h in holders
             ],
@@ -350,11 +484,38 @@ CHART_RANGES: dict[str, tuple[timedelta, timedelta | None]] = {
 }
 BUCKET_LABELS = {"1h": "1 minute", "6h": "5 minutes", "1d": "15 minutes",
                  "1w": "1 hour", "1m": "6 hours", "all": "1 day"}
+CANDLE_ORIGIN = datetime(2000, 1, 1, tzinfo=UTC)  # the date_bin origin below
+
+
+def _flat(at: datetime, bucket: timedelta, price: int) -> dict:
+    """A bucket nobody traded in: the price stood still."""
+    start = CANDLE_ORIGIN + (at - CANDLE_ORIGIN) // bucket * bucket
+    return {"t": int(start.timestamp()), "o": price, "h": price, "l": price, "c": price, "v": 0}
+
+
+def _span_window(
+    candles: list[dict], bucket: timedelta, since: datetime | None, prior: int | None,
+    until: datetime | None,
+) -> list[dict]:
+    """Extend the traded candles to both edges of the window. A price holds
+    until the next trade, so a quiet market is a flat line, not an empty
+    chart, and a line never stops short of now."""
+    out = list(candles)
+    if since is not None and prior is not None:
+        left = _flat(since, bucket, prior)
+        if not out or out[0]["t"] > left["t"]:
+            out.insert(0, left)
+    if until is not None and out:
+        right = _flat(until, bucket, out[-1]["c"])
+        if right["t"] > out[-1]["t"]:
+            out.append(right)
+    return out
 
 
 @router.get("/markets/{slug}/candles")
 async def market_candles(
     slug: str,
+    request: Request,
     range: str = Query("1d", pattern="^(1h|6h|1d|1w|1m|all)$"),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
@@ -365,25 +526,49 @@ async def market_candles(
     if m is None:
         raise HTTPException(404, "Market not found.")
 
+    if range == "all":
+        await aggregate_limit(request)
     bucket, window = CHART_RANGES[range]
     params: dict[str, Any] = {"m": m["id"], "bucket": bucket}
     since_sql = ""
+    now = datetime.now(UTC)
+    since = prior = None
     if window is not None:
-        params["since"] = datetime.now(UTC) - window
+        since = params["since"] = now - window
         since_sql = "AND h.created_at >= :since"
+        prior = (await session.execute(
+            text("SELECT price_cents FROM price_history "
+                 "WHERE market_id = :m AND created_at < :since "
+                 "ORDER BY created_at DESC, id DESC LIMIT 1"),
+            {"m": m["id"], "since": since},
+        )).scalar_one_or_none()
 
+    # open/close come from one index probe per bucket edge instead of sorting
+    # every price in the range into arrays. Ordered by (created_at, id) like
+    # the history pages: seeded points are backdated, so id is not time order.
     price_rows = (
         await session.execute(
             text(f"""
-                SELECT extract(epoch FROM date_bin(CAST(:bucket AS interval), h.created_at,
-                        timestamptz '2000-01-01'))::bigint AS t,
-                       (array_agg(h.price_cents ORDER BY h.id))[1] AS o,
-                       max(h.price_cents) AS hi,
-                       min(h.price_cents) AS lo,
-                       (array_agg(h.price_cents ORDER BY h.id DESC))[1] AS c
-                FROM price_history h
-                WHERE h.market_id = :m {since_sql}
-                GROUP BY 1 ORDER BY 1
+                SELECT extract(epoch FROM b.start)::bigint AS t,
+                       first.price_cents AS o, b.hi, b.lo, last.price_cents AS c
+                FROM (
+                    SELECT date_bin(CAST(:bucket AS interval), h.created_at,
+                                    timestamptz '2000-01-01 00:00+00') AS start,
+                           min(h.created_at) AS first_at, max(h.created_at) AS last_at,
+                           max(h.price_cents) AS hi, min(h.price_cents) AS lo
+                    FROM price_history h
+                    WHERE h.market_id = :m {since_sql}
+                    GROUP BY 1
+                ) b
+                CROSS JOIN LATERAL (
+                    SELECT price_cents FROM price_history
+                    WHERE market_id = :m AND created_at = b.first_at ORDER BY id LIMIT 1
+                ) first
+                CROSS JOIN LATERAL (
+                    SELECT price_cents FROM price_history
+                    WHERE market_id = :m AND created_at = b.last_at ORDER BY id DESC LIMIT 1
+                ) last
+                ORDER BY 1
             """),
             params,
         )
@@ -394,7 +579,7 @@ async def market_candles(
         await session.execute(
             text(f"""
                 SELECT extract(epoch FROM date_bin(CAST(:bucket AS interval), t.created_at,
-                        timestamptz '2000-01-01'))::bigint AS t,
+                        timestamptz '2000-01-01 00:00+00'))::bigint AS t,
                        sum(t.amount_cents) AS v
                 FROM trades t
                 WHERE t.market_id = :m {since_sql.replace('h.', 't.')}
@@ -415,7 +600,7 @@ async def market_candles(
         await session.execute(
             text("SELECT event_type, created_at FROM outbox_events "
                  "WHERE aggregate = :a AND event_type IN ('MarketCreated', 'MarketClosed', "
-                 "'MarketResolved') ORDER BY created_at"),
+                 "'MarketResolved', 'MarketCancelled') ORDER BY created_at"),
             {"a": f"market:{slug}"},
         )
     ).mappings().all()
@@ -424,6 +609,7 @@ async def market_candles(
             "t": int(r["created_at"].timestamp()),
             "kind": {
                 "MarketCreated": "open", "MarketClosed": "close", "MarketResolved": "resolved",
+                "MarketCancelled": "cancelled",
             }[r["event_type"]],
         }
         for r in marker_rows
@@ -473,10 +659,13 @@ async def market_candles(
     markers.sort(key=lambda mk: mk["t"])
     markers = markers[-60:]  # chart clutter guard
 
+    # a settled market's full history ends where it settled
+    live = m["status"] in ("open", "closed")
     return {
         "range": range,
         "bucket": BUCKET_LABELS[range],
-        "candles": candles,
+        "candles": _span_window(candles, bucket, since, prior,
+                                now if live or window is not None else None),
         "markers": markers,
     }
 
@@ -542,7 +731,9 @@ async def place_order(
                 text("SELECT * FROM markets WHERE slug = :slug FOR UPDATE"), {"slug": slug}
             )
         ).first()
-        if row is None:
+        # hidden counts as missing even for a retry: the stored answer
+        # carries the market's text
+        if row is None or row.hidden_at is not None:
             raise HTTPException(404, "Market not found.")
         m = row._mapping
         # A market's author sets the resolution rules and resolves it — they
@@ -550,6 +741,16 @@ async def place_order(
         # call). Checked before the idempotency insert so no key is consumed.
         if m["creator_id"] is not None and m["creator_id"] == user["id"]:
             raise HTTPException(403, "You created this market, so you can't trade on it.")
+
+        # The user before the key: inserting the key takes a shared lock on
+        # its user, and two orders on different markets that both hold one
+        # would deadlock when each asks for the exclusive lock.
+        u = (
+            await session.execute(
+                text("SELECT * FROM users WHERE id = :id FOR UPDATE"), {"id": user["id"]}
+            )
+        ).one()._mapping
+        balance = int(u["balance_cents"])
 
         # Idempotency replay first — before the status checks. Retries
         # cluster exactly around market close/resolution, and a replayed
@@ -579,16 +780,10 @@ async def place_order(
 
         if m["status"] == "resolved":
             raise HTTPException(400, f"This market resolved {m['outcome']}. No more trading.")
+        if m["status"] == "cancelled":
+            raise HTTPException(400, "This market was cancelled and refunded. No more trading.")
         if m["status"] != "open" or m["closes_at"] < datetime.now(UTC):
             raise HTTPException(400, "This market has closed. Awaiting resolution.")
-
-        urow = (
-            await session.execute(
-                text("SELECT * FROM users WHERE id = :id FOR UPDATE"), {"id": user["id"]}
-            )
-        ).first()
-        u = urow._mapping
-        balance = int(u["balance_cents"])
 
         if action == "buy":
             raw = body.dollarsCents
@@ -638,13 +833,12 @@ async def place_order(
                 raise HTTPException(400, "You do not have that many shares.")
             clamped = min(sell_shares, pos["shares"])
 
-            proceeds = proceeds_for_shares(m["q_yes"], m["q_no"], side, clamped)
-            amount_cents = round(float(proceeds) * 100)
+            amount_cents = sell_cents(m["q_yes"], m["q_no"], side, clamped)
             if amount_cents < 1:
                 # paying a guaranteed 1¢ would mint money out of escrow —
                 # dust positions are simply not sellable (resolution eats
                 # them anyway)
-                raise HTTPException(400, "Order too small — proceeds round to less than 1¢.")
+                raise HTTPException(400, "Order too small — proceeds are less than 1¢.")
             fill_shares = clamped
             fill_price_cents = round(Decimal(amount_cents) / clamped)
 
@@ -654,8 +848,10 @@ async def place_order(
                 {"a": amount_cents, "id": u["id"]},
             )
             await session.execute(
+                # the cast matters: next to a bigint, an untyped ratio is bound
+                # as an integer and 0.5 becomes 0
                 text("UPDATE positions SET shares = shares - :sh, "
-                     "cost_cents = ROUND(cost_cents * :r) WHERE id = :id"),
+                     "cost_cents = ROUND(cost_cents * CAST(:r AS numeric)) WHERE id = :id"),
                 {"sh": clamped, "r": Decimal(str(kept_ratio)), "id": pos["id"]},
             )
             await session.execute(
@@ -770,6 +966,12 @@ async def resolve_market(
         raise HTTPException(403, "Only the market creator can resolve.")
     if m["status"] == "resolved":
         raise HTTPException(400, "Market is already resolved.")
+    if m["status"] == "cancelled":
+        raise HTTPException(400, "Market was cancelled and refunded.")
+
+    # give the connection back: settlement opens its own, and enough requests
+    # holding one while waiting for a second would starve each other
+    await session.rollback()
 
     # settlement is durable execution (ADR 0008): the workflow owns
     # resolution → settlement → payout → notify. "inline" mode runs the
@@ -788,13 +990,15 @@ async def resolve_market(
         except SettlementPending:
             # accepted, not failed: the workflow holds the signal durably
             fresh = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
+            if fresh is None:
+                raise HTTPException(404, "Market not found.") from None
             response.status_code = 202
             return {"market": market_view(fresh), "settling": True}
-        except SettlementUnavailable as err:
-            raise HTTPException(503, str(err)) from err
-        except (RPCError, OSError) as err:
-            raise HTTPException(503, f"Settlement worker unreachable: {err}") from err
+        except (SettlementUnavailable, RPCError, OSError) as err:
+            raise HTTPException(503, "Settlement unavailable. Please retry shortly.") from err
         settled = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
+        if settled is not None and settled["status"] == "cancelled":
+            raise HTTPException(400, "Market was cancelled and refunded.")
         if settled is not None and settled["outcome"] not in (None, body.outcome):
             # the workflow keeps the first outcome it received; this request lost
             # that race, so report it the way the inline path does
@@ -807,24 +1011,84 @@ async def resolve_market(
         except LifecycleError as err:
             if err.reason == "not_found":
                 raise HTTPException(404, "Market not found.") from err
+            if err.reason == "cancelled":
+                raise HTTPException(400, "Market was cancelled and refunded.") from err
             raise HTTPException(400, "Market is already resolved.") from err
 
     fresh = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
+    if fresh is None:  # an operator hid it meanwhile
+        raise HTTPException(404, "Market not found.")
     return {"market": market_view(fresh)}
 
 
-@router.get("/categories")
-async def categories() -> dict:
-    return {"categories": CATEGORIES}
+@router.post("/markets/{slug}/cancel")
+async def cancel_market_route(
+    slug: str,
+    user: dict = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Creator voids an ambiguous market: every position is refunded its
+    cost basis (docs/market-lifecycle.md). Markets left unresolved past the
+    abandonment window are cancelled the same way by the lifecycle sweep."""
+    m = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
+    if m is None:
+        raise HTTPException(404, "Market not found.")
+    if m["creator_id"] != user["id"]:
+        raise HTTPException(403, "Only the market creator can cancel.")
+    if m["status"] == "resolved":
+        raise HTTPException(400, "Market is already resolved.")
+
+    from app.market_lifecycle import LifecycleError, cancel_market
+
+    await session.rollback()  # as in resolve_market
+    try:
+        return await cancel_market(m["id"], "creator")
+    except LifecycleError as err:
+        if err.reason == "not_found":
+            raise HTTPException(404, "Market not found.") from err
+        raise HTTPException(400, "Market is already resolved.") from err
+
+
+class ReportBody(BaseModel):
+    reason: Literal["offensive", "personal", "unclear", "spam", "other"]
+    details: str = Field("", max_length=500)
+
+
+@router.post("/markets/{slug}/report")
+async def report_market(
+    slug: str,
+    body: ReportBody,
+    user: dict = Depends(report_limit),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Ask an operator to look at a market (docs/market-lifecycle.md). One
+    report per person and market: sending another replaces it, and counts
+    again if the first was dismissed."""
+    async with session.begin():
+        # locked, so hiding it waits and then closes this report too
+        market_id = (await session.execute(
+            text("SELECT id FROM markets WHERE slug = :s AND hidden_at IS NULL FOR SHARE"),
+            {"s": slug},
+        )).scalar_one_or_none()
+        if market_id is None:
+            raise HTTPException(404, "Market not found.")
+        await session.execute(
+            text("INSERT INTO market_reports (market_id, user_id, reason, details) "
+                 "VALUES (:m, :u, :r, :d) ON CONFLICT (market_id, user_id) DO UPDATE SET "
+                 "reason = :r, details = :d, created_at = now(), closed_at = NULL"),
+            {"m": market_id, "u": user["id"], "r": body.reason, "d": body.details.strip()},
+        )
+    return {"ok": True}
 
 
 @router.get("/health")
 async def health(session: AsyncSession = Depends(get_session)) -> dict:
     try:
-        await session.execute(text("SELECT 1"))
-        return {"ok": True}
+        behind = await missing_migration(session)
     except Exception as err:
-        # the class name only (no DSN/credentials) so a wedged database is
-        # diagnosable from a curl; the full traceback goes to the log
+        # nothing about the driver reaches the client; the traceback is logged
         logger.exception("health check: database unreachable")
-        raise HTTPException(500, f"unhealthy: {type(err).__name__}") from err
+        raise HTTPException(500, "unhealthy: database unreachable") from err
+    if behind is not None:
+        raise HTTPException(503, "unhealthy: waiting for a database migration")
+    return {"ok": True}

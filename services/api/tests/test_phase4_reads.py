@@ -81,7 +81,7 @@ async def test_user_profile_shape_and_lookup(client, alice, bob, user_client):
     assert u["displayName"] == "Alice"
     assert u["tradesCount"] == 1
     assert u["cashCents"] == 100_000 - 2_000
-    assert u["realizedPnlCents"] == -2_000
+    assert u["realizedPnlCents"] == 0
     assert u["volumeCents"] == 2_000
     assert u["joinedAt"]
 

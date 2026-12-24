@@ -146,12 +146,12 @@ test("a creator opens and resolves a market that a second user trades", async ({
     await page.getByRole("button", { name: "Sell Yes", exact: true }).click();
     await expect(page.getByRole("status")).toContainText(/Sold [\d.]+ YES/);
     await expect(page.getByText("Your position")).toHaveCount(0);
-    await expect(page.getByTitle("Virtual balance")).toContainText("$1,000.00");
+    await expect(page.getByTitle("Virtual balance")).toContainText("$999.99");
 
     await page.getByRole("button", { name: "Buy", exact: true }).click();
     await page.getByLabel("Trade amount in dollars").fill("10");
     await page.getByRole("button", { name: "Buy Yes", exact: true }).click();
-    await expect(page.getByTitle("Virtual balance")).toContainText("$990.00");
+    await expect(page.getByTitle("Virtual balance")).toContainText("$989.99");
   });
 
   await test.step("creator signs back in and resolves the market YES", async () => {
@@ -190,6 +190,17 @@ test("a creator opens and resolves a market that a second user trades", async ({
     await expect(page.getByText("No open positions.")).toBeVisible();
     await expect(page.getByTitle("Virtual balance")).toContainText(/\$1,006\.\d{2}/);
   });
+  await test.step("trader reviews and confirms a reset after settlement", async () => {
+    await page.getByRole("button", { name: "Reset account" }).click();
+    const dialog = page.getByRole("dialog", { name: "Reset account?" });
+    await expect(dialog).toContainText("wait for settlement");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toBeHidden();
+    await page.getByRole("button", { name: "Reset account" }).click();
+    await dialog.getByRole("button", { name: "Confirm reset" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByTitle("Virtual balance")).toContainText("$1,000.00");
+  });
   expect(pageErrors).toEqual([]);
 });
 
@@ -210,4 +221,37 @@ test("mobile navigation reaches the categories index through the command palette
     document.documentElement.scrollWidth > window.innerWidth
   );
   expect(overflow).toBe(false);
+});
+
+test("a second tab follows signup and logout", async ({ page, context }) => {
+  const other = await context.newPage();
+  await other.goto("/");
+  const banner = other.getByRole("banner");
+  await expect(banner.getByRole("button", { name: "Sign in" })).toBeVisible();
+  await page.goto("/");
+  const stamp = Date.now();
+  await signUp(page, `Two Tabs ${stamp}`, `tabs-${stamp}@test.io`);
+  await expect(banner.getByRole("button", { name: "Sign out" })).toBeVisible();
+  await signOut(page);
+  await expect(banner.getByRole("button", { name: "Sign in" })).toBeVisible();
+  await expect(other.getByTitle("Virtual balance")).toHaveCount(0);
+});
+
+test("leaderboard links open the same trader by stable ID", async ({ page }) => {
+  await page.goto("/leaderboard");
+  const trader = page.locator("a.trader-link").first();
+  await expect(trader).toHaveAttribute("href", /^\/u\/id\/\d+$/);
+  const name = await trader.innerText();
+  await trader.click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(name);
+});
+
+test("returning to a tab after cookie expiry clears the balance", async ({ page, context }) => {
+  await page.goto("/");
+  const stamp = Date.now();
+  await signUp(page, `Expired ${stamp}`, `expired-${stamp}@test.io`);
+  await context.clearCookies();
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.getByRole("banner").getByRole("button", { name: "Sign in" })).toBeVisible();
+  await expect(page.getByTitle("Virtual balance")).toHaveCount(0);
 });

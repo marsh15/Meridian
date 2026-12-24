@@ -42,3 +42,9 @@ export function proceedsForShares(
   const c1 = side === "yes" ? cost(qYes - shares, qNo) : cost(qYes, qNo - shares);
   return c0 - c1;
 }
+
+export function sellCents(
+  qYes: number, qNo: number, side: "yes" | "no", shares: number,
+): number {
+  return Math.max(0, Math.floor(proceedsForShares(qYes, qNo, side, shares) * 100));
+}

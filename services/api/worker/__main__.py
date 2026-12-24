@@ -23,10 +23,12 @@ STARTER_INTERVAL_S = 5
 async def connect() -> Client:
     for attempt in range(30):
         try:
-            client = await Client.connect(settings.temporal_address)
+            client = await Client.connect(
+                settings.temporal_address, namespace=settings.temporal_namespace)
             log.info("connected to temporal at %s", settings.temporal_address)
             return client
-        except (RPCError, OSError) as err:
+        # RuntimeError is what the SDK raises when nothing answers
+        except (RPCError, OSError, RuntimeError) as err:
             log.warning("temporal unreachable (attempt %d/30): %s", attempt + 1, err)
             await asyncio.sleep(2)
     raise SystemExit(f"could not reach temporal at {settings.temporal_address}")
@@ -44,7 +46,7 @@ async def starter(client: Client) -> None:
             async with SessionFactory() as session:
                 rows = (await session.execute(text(
                     "SELECT id, slug, closes_at FROM markets "
-                    "WHERE status <> 'resolved' AND workflow_started_at IS NULL "
+                    "WHERE status IN ('open', 'closed') AND workflow_started_at IS NULL "
                     "ORDER BY id LIMIT 200"
                 ))).mappings().all()
             for m in rows:
@@ -84,5 +86,6 @@ async def main() -> None:
     await asyncio.gather(worker.run(), starter(client))
 
 
-with contextlib.suppress(KeyboardInterrupt):
-    asyncio.run(main())
+if __name__ == "__main__":
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(main())

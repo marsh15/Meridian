@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/auth/AuthContext";
+import { useToast } from "@/components/Toast";
 import { fmtMoney } from "@/lib/format";
 import { AnimatedNumber } from "@/components/AnimatedPrice";
 import { isMacPlatform } from "@/hooks/useHotkeys";
@@ -32,30 +33,56 @@ function ResetIcon() {
   );
 }
 
+function SignOutIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M9 4H5v16h4M15 8l4 4-4 4M19 12H9"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+const NAV = [
+  ["/", "Markets"],
+  ["/leaderboard", "Leaderboard"],
+  ["/categories", "Categories"],
+  ["/portfolio", "Portfolio"],
+] as const;
+
 export default function Header() {
   const { user, ready, logout, resetAccount, openAuth } = useAuth();
   const pathname = usePathname();
-  const [armed, setArmed] = useState(false);
-  const armTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useToast();
+  const resetDialog = useRef<HTMLDialogElement>(null);
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState("");
   /* the ⌘/Ctrl hint differs per platform — decide after mount so server and
      first client render agree */
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
-  /* reset wipes the balance and positions — arm first, then confirm */
-  function onReset() {
-    if (!armed) {
-      setArmed(true);
-      if (armTimer.current) clearTimeout(armTimer.current);
-      armTimer.current = setTimeout(() => setArmed(false), 3000);
-      return;
+  async function confirmReset() {
+    if (resetting) return;
+    setResetting(true);
+    setResetError("");
+    try {
+      await resetAccount();
+      resetDialog.current?.close();
+      showToast("Account reset. Your balance is back to $1,000.");
+    } catch (err) {
+      setResetError(err instanceof Error ? err.message : "Unable to reset your account.");
+    } finally {
+      setResetting(false);
     }
-    setArmed(false);
-    resetAccount().catch(() => {});
   }
 
   return (
-    <header className="site-header">
+    <header className={`site-header ${ready && user ? "signed-in" : ""}`}>
       <div className="wrap header-inner">
         <Link href="/" className="logo" aria-label="Meridian home">
           <span className="logo-mark" aria-hidden="true">
@@ -66,19 +93,12 @@ export default function Header() {
           <span className="logo-word">Meridian</span>
         </Link>
 
-        <nav className="header-nav">
-          <Link href="/" aria-current={pathname === "/" ? "page" : undefined}>
-            Markets
-          </Link>
-          <Link href="/leaderboard" aria-current={pathname === "/leaderboard" ? "page" : undefined}>
-            Leaderboard
-          </Link>
-          <Link href="/categories" aria-current={pathname === "/categories" ? "page" : undefined}>
-            Categories
-          </Link>
-          <Link href="/portfolio" aria-current={pathname === "/portfolio" ? "page" : undefined}>
-            Portfolio
-          </Link>
+        <nav className="header-nav" aria-label="Main">
+          {NAV.map(([href, label]) => (
+            <Link key={href} href={href} aria-current={pathname === href ? "page" : undefined}>
+              {label}
+            </Link>
+          ))}
         </nav>
 
         <div className="header-spacer" />
@@ -96,12 +116,17 @@ export default function Header() {
         </button>
 
         {ready && user && (
-          <div className="user-chip" title={`Signed in as ${user.email}`}>
+          <Link
+            className="user-chip"
+            href={`/u/id/${user.id}`}
+            title={`Signed in as ${user.email}`}
+            aria-label={`${user.displayName}, your public profile`}
+          >
             <span className="user-avatar" aria-hidden="true">
               {user.displayName.slice(0, 1).toUpperCase()}
             </span>
             <span className="user-name">{user.displayName}</span>
-          </div>
+          </Link>
         )}
         {ready && user && (
           <div className="balance-pill" title="Virtual balance">
@@ -114,25 +139,49 @@ export default function Header() {
         {ready && user ? (
           <div className="header-actions">
             <button
-              className={`btn-ghost ${armed ? "armed" : ""}`}
-              onClick={onReset}
-              aria-label={
-                armed
-                  ? "Confirm account reset"
-                  : "Reset account to $1,000 and clear positions"
+              className="btn-ghost"
+              aria-label="Reset account"
+              aria-haspopup="dialog"
+              onClick={() => {
+                setResetError("");
+                resetDialog.current?.showModal();
+              }}
+            >
+              <ResetIcon />
+              <span className="action-label">Reset</span>
+            </button>
+            <dialog
+              ref={resetDialog}
+              className="modal card reset-dialog"
+              aria-labelledby="reset-title"
+              aria-describedby="reset-details"
+              onCancel={(event) => { if (resetting) event.preventDefault(); }}
+            >
+              <h2 id="reset-title" className="modal-title">Reset account?</h2>
+              <p id="reset-details" className="modal-sub">
+                This sells all open positions, rounds each sale down to whole cents and
+                restores your balance to $1,000. Your trading history stays. If you hold
+                shares in a closed market, you must wait for settlement first.
+              </p>
+              {resetError && <p role="alert" className="form-error">{resetError}</p>}
+              <div className="reset-actions">
+                <button className="btn-ghost" disabled={resetting}
+                  onClick={() => resetDialog.current?.close()}>Cancel</button>
+                <button className="btn btn-primary" disabled={resetting} onClick={confirmReset}>
+                  {resetting ? "Resetting…" : "Confirm reset"}
+                </button>
+              </div>
+            </dialog>
+            <button
+              className="btn-ghost"
+              onClick={() =>
+                logout().catch(() =>
+                  showToast("Couldn't sign you out. Check your connection and try again.", true),
+                )
               }
             >
-              {armed ? (
-                "Confirm reset?"
-              ) : (
-                <>
-                  <ResetIcon />
-                  Reset
-                </>
-              )}
-            </button>
-            <button className="btn-ghost" onClick={() => logout().catch(() => {})}>
-              Sign out
+              <SignOutIcon />
+              <span className="action-label">Sign out</span>
             </button>
           </div>
         ) : ready ? (

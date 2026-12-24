@@ -5,16 +5,32 @@ on:
     branches: [main]
   pull_request:
 
+# Least privilege: every job only reads the repo. Nothing here pushes,
+# comments or publishes; a job that ever needs more asks for it itself.
+permissions:
+  contents: read
+
+# a newer push to the same branch or PR supersedes the running checks
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# Third-party actions are pinned to full commit SHAs (a tag can be moved to
+# new code); the comment names the release. Dependabot's github-actions
+# ecosystem bumps both together.
 jobs:
   api:
     name: api — pytest
-    runs-on: ubuntu-latest
+    # not -latest: this image has the PostgreSQL 16 client tools that the
+    # backup test needs, the version of the server below
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: services/api
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
         env:
           POSTGRES_USER: meridian
           POSTGRES_PASSWORD: meridian
@@ -26,17 +42,33 @@ jobs:
           --health-interval 3s
           --health-timeout 3s
           --health-retries 15
+      # the image's defaults are one broker on localhost:9092
+      kafka:
+        image: apache/kafka:3.9.0@sha256:fbc7d7c428e3755cf36518d4976596002477e4c052d1f80b5b9eafd06d0fff2f
+        ports:
+          - 9092:9092
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 20
     env:
       TEST_DATABASE_URL: postgresql+asyncpg://meridian:meridian@localhost:5432/meridian_test
+      # the Kafka tests skip themselves on a laptop without a broker, not here
+      REQUIRE_KAFKA: "1"
+      # nor does the backup test skip itself for want of the client tools
+      REQUIRE_PG_TOOLS: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           python-version: "3.13"
 
       - name: Cache Temporal test server
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/temporalio
           key: temporalio-test-server-${{ runner.os }}
@@ -50,19 +82,30 @@ jobs:
         run: uv run ruff check .
 
       - name: Test
-        run: uv run pytest -q
+        run: uv run pytest -q --durations=10 --junitxml=pytest-results.xml
+
+      - name: Keep the results of a failed run
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pytest-results
+          path: services/api/pytest-results.xml
+          retention-days: 7
 
   web:
     name: web — tsc + vitest + build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # no version: the action reads packageManager from package.json, so
       # CI and corepack (deploy image) run the same pnpm
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: pnpm
@@ -80,19 +123,118 @@ jobs:
       - name: Production build
         run: pnpm --filter meridian-web build
 
+  e2e:
+    name: e2e — Playwright on the deployed profile
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+        env:
+          POSTGRES_USER: meridian
+          POSTGRES_PASSWORD: meridian
+          POSTGRES_DB: meridian
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U meridian"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      # makes playwright.config.ts boot scripts/e2e-stack.sh
+      DATABASE_URL: postgresql+asyncpg://meridian:meridian@localhost:5432/meridian
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium
+        run: pnpm --filter meridian-web exec playwright install --with-deps chromium
+
+      - name: Browser tests
+        run: pnpm --filter meridian-web test:e2e
+
+      # screenshot, video and trace of each failed test, and the HTML report.
+      # cancelled() covers a job that ran out of time.
+      - name: Keep the evidence of a failed run
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-failures
+          path: |
+            apps/web/test-results
+            apps/web/playwright-report
+          if-no-files-found: ignore
+          retention-days: 7
+
   docker:
     name: docker — image build (no push)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       # the deploy image must keep building: the same Dockerfile Render builds
       - name: Build image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           push: false
+          load: true
+          tags: meridian:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Verify runtime permissions
+        run: |
+          docker run --rm --network none --entrypoint sh meridian:ci -ec '
+            test "$(id -u)" != 0
+            test -x /srv/entrypoint.sh
+            test -x /srv/api/.venv/bin/python
+            test -r /srv/web/apps/web/server.js
+            for path in /srv /srv/entrypoint.sh /srv/api /srv/api/app /srv/api/.venv /opt/uv-python /srv/web/apps/web/server.js; do
+              test ! -w "$path"
+            done
+            test -w /srv/web/apps/web/.next/cache
+          '
+
+      # the same image, migrations and entrypoint a deploy uses, against an
+      # empty database: catches what a successful build can't
+      - name: Smoke-test the image
+        run: ./scripts/image-smoke.sh meridian:ci
+
+  # The one check to require on main: it stays the same when jobs are added or
+  # renamed. always() matters: a job skipped because of a failure upstream
+  # counts as passed, both for GitHub and for Render.
+  release-gate:
+    name: release gate
+    if: always()
+    needs: [api, web, e2e, docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do test "$result" = success; done

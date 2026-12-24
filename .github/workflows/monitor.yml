@@ -1,0 +1,65 @@
+name: Live site
+
+# The outside view of the deployed site. A failed run emails the repository
+# owner (GitHub: Settings > Notifications > Actions). GitHub may start runs
+# late, and pauses schedules after 60 days without a commit.
+on:
+  schedule:
+    # half-hourly, not more: each call keeps the free host awake for 15
+    # minutes, and its free hours are limited
+    - cron: "7,37 * * * *"
+    # once a day: did a page break for visitors, or a market get reported?
+    - cron: "22 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: monitor-${{ github.event.schedule || 'manual' }}
+
+env:
+  SITE: https://meridian-8j09.onrender.com
+
+jobs:
+  up:
+    if: github.event.schedule != '22 6 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: The site answers
+        # a sleeping free host needs up to a minute to wake
+        # and its waiting page may answer 200: only our own answer counts
+        run: |
+          for try in 1 2 3; do
+            curl -fsS --max-time 90 "$SITE/api/health" | jq -e '.ok == true' && exit 0
+            sleep 15
+          done
+          exit 1
+      - name: The exchange is doing its job
+        run: |
+          # after waking, the first sweep needs a moment to catch up, and the
+          # answer is shared for a minute
+          for wait in 20 75 75; do
+            sleep "$wait"
+            code=$(curl -sS --max-time 60 -o status.json -w '%{http_code}' "$SITE/api/status" || true)
+            echo "$code $(cat status.json)"
+            [ "$code" = 200 ] && jq -e '.ok == true' status.json && exit 0
+          done
+          echo "::error::/api/status is failing. docs/runbook.md says what each check means"
+          exit 1
+
+  reports:
+    if: github.event.schedule != '7,37 * * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: No broken pages and no reported market waiting
+        run: |
+          curl -fsS --max-time 90 --retry 3 --retry-delay 10 --retry-all-errors "$SITE/api/health"
+          curl -sS --max-time 60 -o status.json "$SITE/api/status"
+          waiting=$(jq -er .reportedMarkets status.json)
+          broken=$(jq -er .browserErrors status.json)
+          echo "$waiting reported, $broken broken pages"
+          [ "$waiting" = 0 ] || echo "::error::$waiting reported market(s). Run app.admin reports"
+          [ "$broken" = 0 ] || echo "::error::$broken page(s) broke for visitors. Run app.admin errors"
+          [ "$waiting$broken" = 00 ]

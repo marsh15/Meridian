@@ -21,15 +21,17 @@ environment variable.
 ## Tests
 
 ```bash
-make test        # API: pytest (needs `make db`; the Kafka test skips itself without a broker)
+make test        # API: pytest (needs `make db`; the Kafka tests skip without a broker)
 make typecheck   # web: tsc --noEmit
 make test-unit   # web: Vitest (AMM mirror against Python-engine fixtures)
-make test-e2e    # web: Playwright happy path; boots the stack against a production build
+make test-e2e    # web: Playwright journeys; boots the stack against a production build
 cd services/api && uv run ruff check .
 ```
 
-CI runs pytest, ruff, tsc, Vitest, the production build, and a Docker image
-build. The Kafka pipeline test and the Playwright run are local checks.
+CI runs all of these, plus the production build and a boot of the Docker
+image; the `release gate` check sums them up. A failed run's artifacts
+(Playwright report, screenshots, traces, pytest results) are on its summary
+page in GitHub Actions.
 
 ## Conventions
 

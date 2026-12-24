@@ -1,6 +1,6 @@
 import asyncio
-import re
 import secrets
+import unicodedata
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
@@ -13,19 +13,19 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import ledger
-from app.amm import price_yes, proceeds_for_shares
+from app.amm import price_yes, sell_cents
 from app.config import settings
 from app.db import get_session
 from app.deps import current_user
 from app.events import record_event
 from app.ratelimit import auth_limit, reset_limit
 from app.redis import invalidate_markets_cache
-from app.security import hash_password, verify_password
+from app.security import hash_password, session_digest, verify_password
 from app.views import market_status
 
 router = APIRouter(prefix="/api")
 
-EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+MAX_EMAIL_LEN = 254
 COOKIE = settings.session_cookie
 
 # Verified against when the email doesn't exist, so login timing doesn't
@@ -45,9 +45,10 @@ def user_payload(u: Any) -> dict:
 async def _set_session_cookie(response: JSONResponse, user_id: int, session: AsyncSession) -> None:
     token = secrets.token_hex(32)
     await session.execute(
-        text("INSERT INTO sessions (token, user_id, expires_at) "
+        text("INSERT INTO sessions (token_hash, user_id, expires_at) "
              "VALUES (:t, :u, now() + CAST(:age AS interval))"),
-        {"t": token, "u": user_id, "age": timedelta(seconds=settings.session_max_age)},
+        {"t": session_digest(token), "u": user_id,
+         "age": timedelta(seconds=settings.session_max_age)},
     )
     # opportunistic GC: this user's expired tokens leave with each login
     await session.execute(
@@ -62,19 +63,23 @@ async def _set_session_cookie(response: JSONResponse, user_id: int, session: Asy
 MAX_PASSWORD_LEN = 128
 
 
-async def _name_taken(session: AsyncSession, name: str) -> bool:
-    row = await session.execute(
-        text("SELECT 1 FROM users WHERE lower(display_name) = lower(:n)"), {"n": name}
-    )
-    return row.first() is not None
+# the same words whichever it is, so the answer doesn't single out an email
+SIGNUP_CONFLICT = ("Unable to create account: the email or display name is already in use. "
+                   "Try another name, or sign in.")
 
 
-async def _free_display_name(session: AsyncSession, base: str) -> str:
-    name, n = base, 1
-    while await _name_taken(session, name):
-        n += 1
-        name = f"{base[: 40 - len(str(n)) - 1]} {n}"
-    return name
+def normalize_name(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value)
+    visible = "".join(c for c in normalized if unicodedata.category(c) != "Cf")
+    return " ".join(visible.split())
+
+
+def _valid_signup_email(email: str) -> bool:
+    # Bound work before scanning. Split on literal separators without backtracking.
+    if len(email) > MAX_EMAIL_LEN or any(c.isspace() or c == "\0" for c in email):
+        return False
+    local, _, domain = email.partition("@")
+    return bool(local) and "@" not in domain and "." in domain and all(domain.split("."))
 
 
 class SignupBody(BaseModel):
@@ -91,43 +96,38 @@ async def signup(
 ) -> JSONResponse:
     body = body or SignupBody()
     email = body.email or ""
-    if not EMAIL_RE.match(email):
+    if not _valid_signup_email(email):
         raise HTTPException(400, "A valid email is required.")
     if not body.password or len(body.password) < 6:
         raise HTTPException(400, "Password must be at least 6 characters.")
     if len(body.password) > MAX_PASSWORD_LEN:
         raise HTTPException(400, f"Password too long (max {MAX_PASSWORD_LEN}).")
-    chosen = (body.displayName or "").strip()
-    name = chosen or email.split("@")[0][:40]
+    name = normalize_name(body.displayName or "") or f"Trader {secrets.token_hex(5)}"
+    if not name.isprintable():
+        raise HTTPException(400, "Invalid display name.")
     if len(name) > 40:
         raise HTTPException(400, "Display name too long (max 40).")
 
     email = email.lower()
+    if email.endswith(("@meridian.demo", "@demo.meridian")) or name.casefold() == "meridian":
+        raise HTTPException(409, SIGNUP_CONFLICT)
     password_hash = await asyncio.to_thread(hash_password, body.password)
     async with session.begin():
-        exists = await session.execute(text("SELECT 1 FROM users WHERE email = :e"), {"e": email})
-        if exists.first():
-            raise HTTPException(409, "That email is already registered.")
-        if not chosen:
-            # derived from the email: never fail a signup over a collision
-            name = await _free_display_name(session, name)
-        elif await _name_taken(session, name):
-            raise HTTPException(409, "That display name is already taken.")
         try:
             row = (
                 await session.execute(
                     text(
-                        "INSERT INTO users (email, password_hash, display_name) "
-                        "VALUES (:e, :p, :n) RETURNING id, email, display_name, balance_cents"
+                        "INSERT INTO users (email, password_hash, display_name, balance_cents) "
+                        "VALUES (:e, :p, :n, :b) RETURNING id, email, display_name, balance_cents"
                     ),
-                    {"e": email, "p": password_hash, "n": name},
+                    {"e": email, "p": password_hash, "n": name,
+                     "b": settings.start_balance_cents},
                 )
             ).first()
         except IntegrityError as err:
-            # concurrent signup with the same email / name won the unique race
-            if "display_name" in str(err):
-                raise HTTPException(409, "That display name is already taken.") from err
-            raise HTTPException(409, "That email is already registered.") from err
+            if getattr(err.orig, "sqlstate", None) != "23505":
+                raise
+            raise HTTPException(409, SIGNUP_CONFLICT) from err
         await ledger.post_mint(
             session, row.id, int(row.balance_cents), "signup bonus"
         )
@@ -148,24 +148,32 @@ async def login(
     session: AsyncSession = Depends(get_session),
 ) -> JSONResponse:
     body = body or LoginBody()
+    email = (body.email or "").lower()
+    if "\0" in email:
+        raise HTTPException(401, "Wrong email or password.")
     async with session.begin():
-        row = (
-            await session.execute(
-                text("SELECT * FROM users WHERE email = :e"), {"e": (body.email or "").lower()}
-            )
-        ).first()
-        user = row._mapping if row else None
-        # scrypt runs in a worker thread (30-100ms of CPU) and against the
-        # dummy hash when the user doesn't exist, so the response neither
-        # stalls the event loop nor reveals account existence by timing
-        stored = user["password_hash"] if user is not None else _DUMMY_HASH
-        # an oversized password can never match (signup caps it); don't feed
-        # megabytes to scrypt
-        attempt = body.password or ""
-        if len(attempt) > MAX_PASSWORD_LEN:
-            attempt = ""
-        ok = await asyncio.to_thread(verify_password, attempt, stored)
-        if user is None or user["is_house"] or not ok:
+        row = (await session.execute(
+            text("SELECT id, password_hash FROM users WHERE email = :e AND NOT is_house"),
+            {"e": email},
+        )).first()
+
+    # Return the connection before queueing CPU work, even for unknown users.
+    stored = row.password_hash if row else _DUMMY_HASH
+    attempt = body.password or ""
+    if len(attempt) > MAX_PASSWORD_LEN:
+        attempt = ""
+    ok = await asyncio.to_thread(verify_password, attempt, stored)
+    if not row or not ok:
+        raise HTTPException(401, "Wrong email or password.")
+
+    async with session.begin():
+        # Recheck credentials under lock in case they changed during verification.
+        user = (await session.execute(
+            text("SELECT id, email, display_name, balance_cents FROM users "
+                 "WHERE id=:id AND password_hash=:hash AND NOT is_house FOR SHARE"),
+            {"id": row.id, "hash": stored},
+        )).mappings().first()
+        if user is None:
             raise HTTPException(401, "Wrong email or password.")
         resp = JSONResponse({"user": user_payload(user)})
         await _set_session_cookie(resp, user["id"], session)
@@ -177,7 +185,9 @@ async def logout(request: Request, session: AsyncSession = Depends(get_session))
     token = request.cookies.get(COOKIE)
     if token:
         async with session.begin():
-            await session.execute(text("DELETE FROM sessions WHERE token = :t"), {"t": token})
+            await session.execute(
+                text("DELETE FROM sessions WHERE token_hash = :t"), {"t": session_digest(token)}
+            )
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(COOKIE, path="/")
     return resp
@@ -203,12 +213,13 @@ async def reset_account(
                  "WHERE p.user_id = :u AND p.shares > 0 ORDER BY m.id FOR UPDATE OF m"),
             {"u": user["id"]},
         )).scalars())
-        current = (await session.execute(
-            text("SELECT balance_cents FROM users WHERE id = :id FOR UPDATE"),
+        # the name too: `app.admin forget` may have replaced it while we waited
+        current, display_name = (await session.execute(
+            text("SELECT balance_cents, display_name FROM users WHERE id = :id FOR UPDATE"),
             {"id": user["id"]},
-        )).scalar_one()
+        )).one()
         positions = (await session.execute(
-            text("SELECT p.market_id, p.side, p.shares, m.slug, m.q_yes, m.q_no, "
+            text("SELECT p.market_id, p.side, p.shares, m.slug, m.question, m.q_yes, m.q_no, "
                  "m.status, m.closes_at "
                  "FROM positions p JOIN markets m ON m.id = p.market_id "
                  "WHERE p.user_id = :u AND p.shares > 0 ORDER BY p.market_id, p.side "
@@ -220,12 +231,19 @@ async def reset_account(
         if any(p["market_id"] not in locked_markets for p in positions):
             raise HTTPException(409, "Your positions changed during reset. Please retry.")
 
+        # Check the entire locked book before selling anything. Inline markets
+        # can pass their deadline before a worker marks them closed.
+        for p in positions:
+            if market_status(p["status"], p["closes_at"]) != "open":
+                raise HTTPException(
+                    409, f'Wait for “{p["question"]}” to settle before resetting your account.'
+                )
+
         proceeds_total = 0
         quantities: dict[int, tuple[Decimal, Decimal]] = {}
         for p in positions:
             yes, no = quantities.get(p["market_id"], (p["q_yes"], p["q_no"]))
-            proceeds = proceeds_for_shares(yes, no, p["side"], p["shares"])
-            amount_cents = round(proceeds * 100)
+            amount_cents = sell_cents(yes, no, p["side"], p["shares"])
             proceeds_total += amount_cents
             side_col = f"q_{p['side']}"
             await session.execute(
@@ -265,7 +283,7 @@ async def reset_account(
                 payload={"slug": p["slug"], "seq": seq_row.event_seq, "side": p["side"],
                          "action": "sell", "shares": float(p["shares"]),
                          "priceCents": price_cents, "amountCents": amount_cents,
-                         "trader": user["display_name"], "idempotencyKey": None},
+                         "trader": display_name, "idempotencyKey": None},
                 notify={"type": "tick", "slug": p["slug"], "seq": seq_row.event_seq,
                         "price": price_after,
                         "status": market_status(p["status"], p["closes_at"]), "outcome": None},
@@ -283,12 +301,4 @@ async def reset_account(
             await ledger.post_burn(session, user["id"], -delta, "account reset")
     if positions:
         await invalidate_markets_cache()
-    row = (
-        await session.execute(
-            text("SELECT id, email, display_name, balance_cents FROM users WHERE id = :id"),
-            {"id": user["id"]},
-        )
-    ).first()
-    u = row._mapping
-    return {"user": {"id": u["id"], "email": u["email"], "displayName": u["display_name"],
-                     "balanceCents": int(u["balance_cents"])}}
+    return {"user": user_payload({**user, "balance_cents": target})}

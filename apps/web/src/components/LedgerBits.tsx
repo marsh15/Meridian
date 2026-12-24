@@ -29,10 +29,10 @@ export function PageHead({
 }
 
 export function Pnl({ cents }: { cents: number }) {
-  const up = cents >= 0;
+  const dir = cents > 0 ? "up" : cents < 0 ? "down" : "flat";
   return (
-    <b className={`pnl ${up ? "up" : "down"}`}>
-      {up ? "+" : "−"}
+    <b className={`pnl ${dir}`}>
+      {dir === "up" ? "+" : dir === "down" ? "−" : ""}
       {fmtMoney(Math.abs(cents))}
     </b>
   );
@@ -41,6 +41,27 @@ export function Pnl({ cents }: { cents: number }) {
 export function SideBadge({ side }: { side: string }) {
   const yes = side === "yes";
   return <span className={`side-badge ${yes ? "yes" : "no"}`}>{yes ? "YES" : "NO"}</span>;
+}
+
+/* On a phone the table keeps market, value and P&L; the columns that don't
+   fit fold into one line under the market. */
+export function PositionLine({
+  side,
+  shares,
+  price,
+  status,
+}: {
+  side: string;
+  shares: number;
+  price: number;
+  status: string;
+}) {
+  return (
+    <span className="ledger-line only-sm">
+      {Number(shares.toFixed(2))} {side.toUpperCase()} @ {price}¢
+      {status !== "open" && ` · ${status}`}
+    </span>
+  );
 }
 
 export function StatusPill({ status, outcome }: { status: string; outcome?: string | null }) {
@@ -52,6 +73,7 @@ export function StatusPill({ status, outcome }: { status: string; outcome?: stri
       </span>
     );
   }
+  if (status === "cancelled") return <span className="status-pill cancelled">Cancelled · refunded</span>;
   if (status === "closed") return <span className="status-pill closed">Closed</span>;
   return <span className="status-pill open">Open</span>;
 }

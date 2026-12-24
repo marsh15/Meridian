@@ -15,6 +15,17 @@ with workflow.unsafe.imports_passed_through():
     from worker import activities
 
 
+# Both activities are idempotent, so they retry until the database answers.
+# An overall deadline would fail the workflow in a longer outage and lose an
+# outcome the creator was already told is recorded. A LifecycleError is a
+# real conflict (settled the other way, or cancelled): retrying can't help.
+ATTEMPT_TIMEOUT = timedelta(minutes=1)
+RETRY = RetryPolicy(
+    maximum_interval=timedelta(seconds=30),
+    non_retryable_error_types=["LifecycleError"],
+)
+
+
 def workflow_id(market_id: int) -> str:
     return f"market-lifecycle:{market_id}"
 
@@ -45,8 +56,8 @@ class MarketLifecycleWorkflow:
             await workflow.execute_activity(
                 activities.close_market,
                 args=[ml.market_id],
-                schedule_to_close_timeout=timedelta(minutes=2),
-                retry_policy=RetryPolicy(maximum_attempts=10),
+                start_to_close_timeout=ATTEMPT_TIMEOUT,
+                retry_policy=RETRY,
             )
             # 2. closed, awaiting resolution — a durable, indefinite wait
             #    that survives worker restarts and Temporal downtime
@@ -56,15 +67,8 @@ class MarketLifecycleWorkflow:
         await workflow.execute_activity(
             activities.settle_market,
             args=[ml.market_id, outcome],
-            schedule_to_close_timeout=timedelta(minutes=5),
-            # settle_market returns success on same-outcome replay, so
-            # retries are safe; only a genuine outcome conflict (or a bug)
-            # raises LifecycleError, and burning 20 attempts on that helps
-            # nobody — fail the workflow fast instead
-            retry_policy=RetryPolicy(
-                maximum_attempts=20,
-                non_retryable_error_types=["LifecycleError"],
-            ),
+            start_to_close_timeout=ATTEMPT_TIMEOUT,
+            retry_policy=RETRY,
         )
         return outcome or "yes"
 

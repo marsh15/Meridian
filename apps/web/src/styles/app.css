@@ -1,18 +1,30 @@
-@import "./charts.css";
-@import "./pages.css";
-@import "./palette.css";
-@import "./intel.css";
-
 /* ============================================================
    MERIDIAN — components & layout (Exchange theme, single look)
    ============================================================ */
 
-#root {
-  position: relative;
-  z-index: 1;
-  min-height: 100dvh;
-  display: flex;
-  flex-direction: column;
+#content {
+  flex: 1 0 auto;
+  width: 100%;
+}
+#content:focus {
+  outline: none; /* only ever focused by the skip link */
+}
+
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 16px;
+  z-index: 400;
+  padding: 10px 16px;
+  border-radius: var(--radius-sm);
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 14px;
+  font-weight: 600;
+  transform: translateY(-200%);
+}
+.skip-link:focus {
+  transform: none;
 }
 
 a {
@@ -38,7 +50,8 @@ button {
   width: 100%;
   max-width: var(--max-w);
   margin: 0 auto;
-  padding: 0 24px;
+  /* sides only: page classes own the vertical padding */
+  padding-inline: 24px;
 }
 
 .label {
@@ -240,6 +253,11 @@ button {
   color: var(--bg);
   display: flex;
   align-items: center;
+}
+.tape-view {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
   -webkit-mask-image: linear-gradient(
     to right,
     transparent,
@@ -257,8 +275,34 @@ button {
   padding-left: 24px;
   animation: tape 55s linear infinite;
 }
-.tape:hover .tape-inner {
+.tape:hover .tape-inner,
+.tape.paused .tape-inner {
   animation-play-state: paused;
+}
+.tape-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin: 0 8px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--tape-dim);
+  cursor: pointer;
+}
+.tape-toggle:hover {
+  color: var(--bg);
+}
+.tape-toggle:focus-visible {
+  outline-color: var(--bg);
+  outline-offset: -2px;
+}
+.tape-toggle svg {
+  width: 11px;
+  height: 11px;
 }
 .tape-item {
   display: flex;
@@ -355,11 +399,10 @@ button {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 300px;
   max-width: 440px;
   padding: 12px 16px;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-input);
   border-radius: var(--radius);
   transition: border-color var(--dur-med) ease, box-shadow var(--dur-med) ease;
 }
@@ -505,7 +548,7 @@ button {
 /* ---------- market grid & cards ---------- */
 .markets-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
   gap: 16px;
   margin-bottom: 56px;
 }
@@ -538,6 +581,10 @@ button {
 }
 .market-card.is-resolved {
   background: var(--surface-2);
+}
+/* the tinted chips need the lighter surface behind them to stay readable */
+.market-card.is-resolved .mini {
+  background: var(--surface);
 }
 .market-card.is-resolved:hover {
   transform: none;
@@ -578,6 +625,10 @@ button {
   border-radius: 999px;
   font-variant-numeric: tabular-nums;
 }
+.badge.flat {
+  color: var(--muted);
+  background: var(--surface-2);
+}
 .badge.up {
   color: var(--up);
   background: var(--up-soft);
@@ -589,6 +640,14 @@ button {
 .badge.resolved {
   color: var(--accent-ink);
   background: var(--ink);
+}
+.badge.closed {
+  color: var(--accent-2);
+  background: var(--surface-2);
+}
+.badge.cancelled {
+  color: var(--muted);
+  background: var(--surface-2);
 }
 
 .mc-mid {
@@ -707,7 +766,7 @@ button {
 }
 
 .detail-skel {
-  padding: 36px 0 64px;
+  padding-block: 36px 64px;
 }
 .detail-skel .skel {
   margin-bottom: 16px;
@@ -742,17 +801,24 @@ button {
 .empty-state b {
   color: var(--ink);
 }
+.load-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 24px;
+}
+
 .empty-actions {
   margin-top: 16px;
 }
 
 /* ---------- detail page ---------- */
 .detail {
-  padding: 36px 0 64px;
+  padding-block: 36px 64px;
 }
 
 .back-link {
   display: inline-flex;
+  min-height: 24px;
   align-items: center;
   gap: 7px;
   font-size: 13px;
@@ -793,12 +859,23 @@ button {
 .detail-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 360px;
-  gap: 22px;
+  /* the panel spans both rows; any height it has to spare goes to the second */
+  grid-template-rows: auto 1fr;
+  column-gap: 22px;
   align-items: start;
+}
+.detail-more {
+  grid-column: 1;
+  min-width: 0;
+}
+.detail-grid .side-panel {
+  grid-column: 2;
+  grid-row: 1 / span 2;
 }
 @media (max-width: 940px) {
   .detail-grid {
-    grid-template-columns: 1fr;
+    grid-template-rows: none;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -997,9 +1074,6 @@ button {
 .tt-side.no {
   color: var(--down);
 }
-.tt-side.sell {
-  opacity: 0.85;
-}
 .tt-meta {
   color: var(--muted);
   font-size: 12px;
@@ -1009,12 +1083,21 @@ button {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.tag-link:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
 .tt-trader {
   margin-left: auto;
+  /* a long name gives way before the price and the time do */
+  flex-shrink: 50;
   color: var(--ink-soft);
   font-size: 12.5px;
   font-weight: 600;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 .holder-row {
   display: flex;
@@ -1034,6 +1117,9 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ht-side {
+  flex: none;
 }
 .ht-side.yes {
   color: var(--up);
@@ -1157,7 +1243,7 @@ button {
 .amount-box {
   display: flex;
   align-items: center;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-input);
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   padding: 0 14px;
@@ -1221,12 +1307,16 @@ button {
   transition: border-color var(--dur-med) ease, background-color var(--dur-med) ease,
     color var(--dur-med) ease, transform var(--dur-fast) var(--ease-out);
 }
-.presets button:hover {
+.presets button:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--accent);
 }
-.presets button:active {
+.presets button:active:not(:disabled) {
   transform: scale(0.96);
+}
+.presets button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 .presets button.active {
   border-color: var(--accent);
@@ -1278,10 +1368,11 @@ button {
   transition: transform var(--dur-fast) var(--ease-out), box-shadow var(--dur-med) ease,
     filter var(--dur-med) ease, background-color var(--dur-med) ease;
 }
-.btn:active:not(:disabled) {
+.btn:active:not(:disabled, [aria-disabled="true"]) {
   transform: scale(0.97);
 }
-.btn:disabled {
+.btn:disabled,
+.btn[aria-disabled="true"] {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -1294,7 +1385,7 @@ button {
   box-shadow: 0 8px 24px -12px var(--accent);
 }
 @media (hover: hover) and (pointer: fine) {
-  .btn-primary:hover:not(:disabled) {
+  .btn-primary:hover:not(:disabled, [aria-disabled="true"]) {
     filter: brightness(1.08);
   }
 }
@@ -1441,7 +1532,7 @@ button {
 /* related */
 .related-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr));
   gap: 16px;
   margin-bottom: 40px;
 }
@@ -1451,7 +1542,7 @@ button {
   text-align: center;
   padding: 100px 20px;
 }
-.notfound h2 {
+.notfound h1 {
   font-family: var(--font-display);
   font-size: 34px;
   margin: 0 0 10px;
@@ -1465,11 +1556,23 @@ button {
 }
 
 /* ---------- toast ---------- */
-.toast {
+/* the region is always there (screen readers need it); Motion moves the toast */
+.toast-region {
   position: fixed;
-  bottom: 26px;
-  left: 50%;
-  transform: translateX(-50%);
+  bottom: 48px;
+  left: 0;
+  right: 0;
+  z-index: 300;
+  display: flex;
+  justify-content: center;
+  padding: 0 16px;
+  pointer-events: none;
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: 560px;
   background: var(--ink);
   color: var(--bg);
   padding: 12px 22px;
@@ -1477,22 +1580,43 @@ button {
   font-size: 14px;
   font-weight: 600;
   box-shadow: var(--shadow-lg);
-  z-index: 300;
-  opacity: 1;
-  transition: opacity var(--dur-med) var(--ease-out),
-    transform var(--dur-med) var(--ease-out);
-  @starting-style {
-    opacity: 0;
-    transform: translateX(-50%) translateY(12px);
-  }
-}
-.toast.closing {
-  opacity: 0;
-  transform: translateX(-50%) translateY(8px);
+  pointer-events: auto;
 }
 .toast.error {
   background: var(--down);
   color: #fff;
+}
+.toast-x {
+  flex: none;
+  padding: 5px 10px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.toast-x:focus-visible {
+  outline-color: #fff;
+}
+
+/* ---------- offline / reconnecting strip ---------- */
+.conn-status {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 60;
+}
+.conn-status p {
+  margin: 0;
+  padding: 8px 16px calc(8px + env(safe-area-inset-bottom, 0px));
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
 }
 
 /* ---------- modals & forms ---------- */
@@ -1532,6 +1656,21 @@ button {
     transform: translateY(10px) scale(0.97);
   }
 }
+.reset-dialog {
+  margin: auto;
+  width: min(440px, 92vw);
+  color: inherit;
+  white-space: normal;
+}
+.reset-dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+.reset-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 20px;
+}
 .modal-overlay.closing .modal {
   opacity: 0;
   transform: translateY(6px) scale(0.98);
@@ -1566,6 +1705,7 @@ button {
 }
 
 .auth-tabs {
+  margin-right: 34px; /* clear of the close button */
   margin-bottom: 20px;
 }
 
@@ -1592,7 +1732,8 @@ button {
   flex-direction: column;
   gap: 6px;
 }
-.field > span {
+.field > span,
+.field > label {
   font-size: 12px;
   font-weight: 600;
   color: var(--ink-soft);
@@ -1602,7 +1743,7 @@ button {
 .field input,
 .field textarea,
 .field select {
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-input);
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   color: var(--ink);
@@ -1629,6 +1770,46 @@ button {
   .field-row {
     grid-template-columns: 1fr;
   }
+}
+
+.field-toggle {
+  align-self: flex-start;
+  min-height: 28px;
+  padding: 4px 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.form-notice {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+.modal .form-notice + .form {
+  margin-top: 14px;
+}
+
+.trade-problem {
+  margin: 0;
+  color: var(--down);
+  font-size: 13px;
+  font-weight: 600;
+}
+.trade-problem:not(:empty) {
+  margin: -4px 0 14px;
+}
+
+.load-error {
+  margin: 4px 0 12px;
+  font-size: 13.5px;
+  color: var(--ink-soft);
 }
 
 .form-error {
@@ -1686,6 +1867,14 @@ button {
 .footer-inner .sep {
   opacity: 0.5;
 }
+.footer-note a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  color: var(--ink-soft);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .footer-logo {
   display: flex;
   align-items: center;
@@ -1695,15 +1884,110 @@ button {
 }
 
 /* ---------- responsive ---------- */
-@media (max-width: 760px) {
-  .header-nav {
+.footer-toggle {
+  min-height: 28px;
+  padding: 4px 0;
+  border: none;
+  background: none;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.site-header .btn-ghost,
+.user-chip {
+  min-height: 32px;
+}
+.header-actions svg {
+  display: none;
+}
+
+/* signed in, the header holds 1,160px of controls: drop the labels first,
+   then give the navigation its own row */
+@media (max-width: 1220px) {
+  .signed-in .user-name,
+  .signed-in .search-trigger .palette-kbd {
     display: none;
   }
-  .user-name {
-    display: none;
+}
+@media (max-width: 980px) {
+  :root {
+    --header-h: 102px;
   }
   .header-inner {
-    gap: 12px;
+    flex-wrap: wrap;
+    align-content: center;
+    row-gap: 6px;
+  }
+  .header-nav {
+    order: 1;
+    flex: 1 0 100%;
+    margin-left: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .header-nav a {
+    padding: 5px 0;
+  }
+}
+@media (max-width: 560px) {
+  .header-actions .action-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .header-actions svg {
+    display: block;
+    width: 15px;
+    height: 15px;
+  }
+  .signed-in .logo-word {
+    display: none;
+  }
+  .wrap {
+    padding-inline: 16px;
+  }
+}
+@media (max-width: 560px) {
+  .footer-note {
+    gap: 4px 18px;
+  }
+  .footer-inner .sep {
+    display: none;
+  }
+  /* trader names can be 40 characters: give them their own line */
+  .trade-row {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .trade-row .tt-meta {
+    margin-left: auto;
+  }
+  .trade-row .tt-trader {
+    flex: 1 0 100%;
+    margin-left: 0;
+  }
+}
+@media (max-width: 360px) {
+  .signed-in .user-chip {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  /* iOS zooms the page when a focused field's text is under 16px */
+  .field input,
+  .field textarea,
+  .field select,
+  .search-box input,
+  .palette-input-row input {
+    font-size: 16px;
+  }
+  .header-inner {
+    column-gap: 10px;
   }
   /* keep the amount — hide the decorative dot instead */
   .balance-pill .balance-dot {
@@ -1733,6 +2017,9 @@ button {
 
 /* ---------- reduced motion ---------- */
 @media (prefers-reduced-motion: reduce) {
+  .tape-toggle {
+    display: none; /* nothing to pause */
+  }
   .tape-inner,
   .live-dot,
   .market-card,
@@ -1750,7 +2037,6 @@ button {
   .presets button,
   .side-toggle button,
   .segmented .seg-thumb,
-  .toast,
   .modal,
   .modal-overlay,
   .back-link,
@@ -1795,10 +2081,22 @@ button {
   color: var(--down);
 }
 
-/* motion-driven toast: Motion owns `transform`, so centering moves to the
-   `translate` property and the CSS entrance animation is disabled */
-.toast.motion-toast {
-  translate: -50% 0;
-  transform: none;
-  animation: none;
+@media (max-width: 940px) {
+  .detail-grid .side-panel {
+    grid-column: 1;
+    grid-row: auto;
+    margin-bottom: 22px;
+    position: static;
+  }
+}
+
+/* text people type can hold a word (or a URL) wider than a phone */
+.detail-h1,
+.mc-q,
+.about-card p,
+.profile-name,
+.empty-state,
+.notfound p,
+.toast span {
+  overflow-wrap: anywhere;
 }

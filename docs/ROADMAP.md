@@ -16,7 +16,7 @@ lists the trigger that unlocks it.
 | Realtime | SSE + Postgres LISTEN/NOTIFY, fanned out through Redis pub/sub (ADR 0004, ADR 0009) |
 | Events | Transactional outbox table → Kafka relay + consumer groups (ADR 0006, phase 2 shipped) |
 | Store | PostgreSQL 16 (Docker locally, Aiven in production) |
-| Tests | pytest (API: AMM invariants, money, concurrency, lifecycle, ledger, relay/consumers, intel) · Vitest (AMM mirror) · Playwright (local) |
+| Tests | pytest (API: AMM invariants, money, concurrency, lifecycle, ledger, relay/consumers, intel) · Vitest (AMM mirror) · Playwright (CI and local) |
 | Dev | Docker Compose for infra, apps on host |
 
 ## Phase 2: event backbone (shipped)
@@ -85,9 +85,8 @@ system intact; that boundary held.
   Aiven, migrations applied by `scripts/prepare-remote-db.py`, and SSE
   verified unbuffered through the edge ([deploy.md](deploy.md),
   `render.yaml`). The live demo was re-verified on 2026-12-12 after the
-  database was repaired and migration `m0009` applied. An optional
-  external uptime monitor on `/api/health` is documented; none is
-  configured in the repo.
+  database was repaired and migration `m0009` applied. Uptime monitoring
+  came later, in phase 12 (`.github/workflows/monitor.yml`).
 
 ## Phase 6: intelligence (shipped 2026-10-01)
 
@@ -103,3 +102,20 @@ system intact; that boundary held.
 - Event timeline overlays, shipped: large trades (≥ window p90) and
   sharp candle moves (≥ 2× median delta) as chart markers, computed
   deterministically; no model needed.
+
+## Left before v1.0
+
+- [x] CI: browser tests, image smoke test and Kafka tests on every pull
+      request; Render deploys only a commit whose checks passed.
+- [x] CI: those checks are required before anything reaches `main`.
+- [ ] Release: back up the live database, then apply the pending migrations
+      in the order [database-operations.md](database-operations.md) gives.
+- [ ] Release: walk through signup, a two-user trade and a settlement live,
+      then check `/api/status`.
+- [x] Operations: uptime, errors, speed, settlement, storage and AI alerts, one
+      log line per request, restart tests, and a [runbook](runbook.md).
+- [ ] Operations: rehearse one restore from a live backup.
+- [x] Public pages: how it works, privacy, contact.
+- [x] Moderation: report, hide and dismiss ([market-lifecycle.md](market-lifecycle.md)).
+- [x] Presentation: new screenshots, demo video and [release notes](../CHANGELOG.md).
+- [ ] Presentation: tag `v1.0.0` once the release is live.
