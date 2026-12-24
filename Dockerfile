@@ -3,7 +3,7 @@
 #   uvicorn app.main:app on 127.0.0.1:8393  (API + SSE)
 #   Next standalone node server on 0.0.0.0:3000 (edge; /api/* rewrites to 8393)
 # Kafka/Temporal are intentionally not part of this profile — the API runs
-# SETTLEMENT_MODE=inline and SSE uses per-client pg LISTEN (single instance).
+# SETTLEMENT_MODE=inline and SSE uses one shared pg LISTEN (single instance).
 #
 # The runtime base is node (the standalone web server needs it); the API's
 # Python is a uv-managed CPython copied in at a fixed path so the venv's

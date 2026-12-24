@@ -78,10 +78,24 @@ async def read_only(c: httpx.AsyncClient, base: str) -> None:
 
 
 async def trade(base: str) -> None:
+    ids: list[int] = []
+    slugs: list[str] = []
+    try:
+        await _trade(base, ids, slugs)
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as err:
+        # an answer without the expected fields: the checks above say which
+        check("the trading check ran to its end", False, f"{type(err).__name__}: {err}")
+    finally:
+        if ids:
+            print("\nTo take the traces off the site (services/api, DATABASE_URL set):\n"
+                  + "\n".join([f"  uv run python -m app.admin hide {s}" for s in slugs]
+                              + [f"  uv run python -m app.admin forget {i}" for i in ids]))
+
+
+async def _trade(base: str, ids: list[int], slugs: list[str]) -> None:
     tag = secrets.token_hex(3)
     options = {"base_url": base, "timeout": 90, "headers": {"Origin": base}}
     async with httpx.AsyncClient(**options) as maker, httpx.AsyncClient(**options) as trader:
-        ids = []
         for c, who in ((maker, "maker"), (trader, "trader")):
             account = {"email": f"release-{who}-{tag}@example.com",
                        "password": secrets.token_urlsafe(18), "displayName": f"Release {who} {tag}"}
@@ -105,6 +119,7 @@ async def trade(base: str) -> None:
         if not check("a market is created", r.status_code == 200, r.status_code):
             return
         slug = r.json()["market"]["slug"]
+        slugs.append(slug)
         url = f"/api/markets/{slug}"
         denied = await maker.post(f"{url}/orders",
                                   json={"side": "yes", "action": "buy", "dollarsCents": 100})
@@ -141,9 +156,6 @@ async def trade(base: str) -> None:
               "not among the first 100" if mine is None else "")
         books = (await trader.get("/api/ledger/reconcile")).json()
         check("the books balance", books["balanced"], f"{books['entryCount']} entries")
-    print("\nTo take the traces off the site (services/api, DATABASE_URL set):\n"
-          f"  uv run python -m app.admin hide {slug}\n"
-          + "\n".join(f"  uv run python -m app.admin forget {i}" for i in ids))
 
 
 async def main() -> int:

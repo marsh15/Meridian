@@ -21,7 +21,9 @@ concurrency:
 jobs:
   api:
     name: api — pytest
-    runs-on: ubuntu-latest
+    # not -latest: this image has the PostgreSQL 16 client tools that the
+    # backup test needs, the version of the server below
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
       run:
@@ -54,6 +56,8 @@ jobs:
       TEST_DATABASE_URL: postgresql+asyncpg://meridian:meridian@localhost:5432/meridian_test
       # the Kafka tests skip themselves on a laptop without a broker, not here
       REQUIRE_KAFKA: "1"
+      # nor does the backup test skip itself for want of the client tools
+      REQUIRE_PG_TOOLS: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

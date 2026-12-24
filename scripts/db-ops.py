@@ -13,8 +13,9 @@ The database URI comes from DATABASE_URL or a hidden prompt, never from an
 argument: argv shows up in `ps` and shell history, and the URI carries the
 password. Aiven hosts require PGSSLROOTCERT (the project CA) and connect
 with verify-full, the same policy as the app. The client tools (pg_dump,
-pg_restore) come from PG_BIN or PATH and must be at least the server's
-major version.
+pg_restore) must be the server's own major version: a newer pg_dump writes
+settings the older server can't restore. They come from PG_BIN, PATH or the
+usual Homebrew and Debian folders.
 
 Nothing here writes to the source database. `check` and `backup` run in
 READ ONLY transactions; `verify-restore` only ever creates and drops a local
@@ -26,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import getpass
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -37,7 +39,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
 BACKUPS = REPO / "backups"
@@ -153,13 +155,20 @@ class LibpqEnv:
             self._dir.cleanup()
 
 
-def pg_tool(name: str) -> str:
+def pg_tool(name: str, major: int) -> str:
+    """The tool of exactly this major version. PG_BIN, when set, is final."""
     base = os.environ.get("PG_BIN")
-    path = str(Path(base) / name) if base else shutil.which(name)
-    if not path or not Path(path).exists():
-        raise SystemExit(f"{name} not found: put the PostgreSQL client tools on PATH "
-                         "or set PG_BIN (e.g. /opt/homebrew/opt/postgresql@17/bin).")
-    return path
+    tried = [str(Path(base) / name)] if base else [
+        shutil.which(name), f"/opt/homebrew/opt/postgresql@{major}/bin/{name}",
+        f"/usr/local/opt/postgresql@{major}/bin/{name}", f"/usr/lib/postgresql/{major}/bin/{name}"]
+    found = {p: tool_major(p) for p in tried if p and Path(p).exists()}
+    for path, version in found.items():
+        if version == major:
+            return path
+    raise SystemExit(
+        f"This server is PostgreSQL {major} and needs {name} {major}; found "
+        + (", ".join(f"{v} ({p})" for p, v in found.items()) or "none")
+        + f". Install postgresql@{major} or point PG_BIN at its bin folder.")
 
 
 def tool_major(path: str) -> int:
@@ -220,6 +229,15 @@ async def ledger_proof(t: Target, database: str | None = None) -> dict[str, Any]
         await engine.dispose()
 
 
+def state_rules() -> list[tuple[str, str, str]]:
+    """m0016's own list of (table, constraint, rule), so the two can't differ."""
+    path = next((REPO / "services/api/alembic/versions").glob("m0016_*.py"))
+    spec = importlib.util.spec_from_file_location("m0016", path)
+    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return list(module.CHECKS)
+
+
 async def data_checks(conn, rev: str | None) -> dict[str, Any]:
     found = {r["indexname"] for r in await conn.fetch(
         "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'")}
@@ -240,6 +258,10 @@ async def data_checks(conn, rev: str | None) -> dict[str, Any]:
         "accountsM0010WouldRename": await conn.fetchval(
             "SELECT COALESCE(sum(n - 1), 0)::int FROM (SELECT count(*) AS n FROM users "
             "GROUP BY lower(display_name) HAVING count(*) > 1) d"),
+        # any of these stops m0016 halfway through a rollout
+        "rowsM0016WouldReject": {
+            name: n for table, name, rule in state_rules()
+            if (n := await conn.fetchval(f"SELECT count(*) FROM {table} WHERE NOT ({rule})"))},
         "houseAccounts": await conn.fetchval("SELECT count(*) FROM users WHERE is_house"),
         "reservedEmailNotHouse": await conn.fetchval(
             "SELECT count(*) FROM users WHERE NOT is_house AND "
@@ -258,7 +280,7 @@ async def cmd_check() -> int:
         async with conn.transaction(readonly=True, isolation="repeatable_read"):
             rev = await revision(conn)
             report = await data_checks(conn, rev)
-            report["serverVersion"] = ".".join(map(str, conn.get_server_version()[:2]))
+            report["serverVersion"] = await conn.fetchval("SHOW server_version")
             report["tls"] = await conn.fetchval(
                 "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
             report["rowCounts"] = await row_counts(conn)
@@ -288,6 +310,7 @@ async def cmd_check() -> int:
             }
     print(json.dumps(report, indent=2, default=str))
     problems = (report["missingIndexes"] or report["reservedEmailNotHouse"]
+                or report["rowsM0016WouldReject"]
                 or not report["ledger"]["balanced"]
                 or (isinstance(report.get("schemaDiff"), dict)
                     and any(report["schemaDiff"].values())))
@@ -307,13 +330,10 @@ def sha256(path: Path) -> str:
 
 async def cmd_backup() -> int:
     t = source_target()
-    pg_dump = pg_tool("pg_dump")
     conn = await connect(t)
     try:
         server_major = conn.get_server_version().major
-        if tool_major(pg_dump) < server_major:
-            raise SystemExit(f"pg_dump {tool_major(pg_dump)} is older than server "
-                             f"{server_major}; use a newer client.")
+        pg_dump = pg_tool("pg_dump", server_major)
         BACKUPS.mkdir(mode=0o700, exist_ok=True)
         os.chmod(BACKUPS, 0o700)
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -391,12 +411,19 @@ async def cmd_verify_restore(dump_arg: str) -> int:
 
     admin = await connect(target, "postgres")
     try:
+        major = admin.get_server_version().major
+        if major != manifest["serverMajor"]:
+            raise SystemExit(f"The backup is of PostgreSQL {manifest['serverMajor']} and the "
+                             f"scratch server is {major}: use a server of the same version.")
+        if manifest["pgDumpMajor"] != major:
+            raise SystemExit(f"The backup was written by pg_dump {manifest['pgDumpMajor']}, which "
+                             f"PostgreSQL {major} can't restore. Take a new one.")
+        pg_restore = pg_tool("pg_restore", major)
         await admin.execute(f'DROP DATABASE IF EXISTS "{target.database}" WITH (FORCE)')
         await admin.execute(f'CREATE DATABASE "{target.database}"')
     finally:
         await admin.close()
 
-    pg_restore = pg_tool("pg_restore")
     with LibpqEnv(target) as env:
         proc = await asyncio.create_subprocess_exec(
             pg_restore, "--no-owner", "--no-privileges", "--exit-on-error",
@@ -486,7 +513,7 @@ async def cmd_profiles(base_url: str) -> int:
             if r.status_code == 200 and r.json()["user"]["displayName"] == e["trader"]:
                 by_id += 1
                 continue
-            r = await client.get(f"{base}/api/users/{e['trader']}")
+            r = await client.get(f"{base}/api/users/{quote(e['trader'], safe='')}")
             if r.status_code == 200:
                 by_name += 1
             else:
