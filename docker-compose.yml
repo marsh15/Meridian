@@ -1,8 +1,9 @@
+# A development stack: no restart policy, so it stays down after Docker restarts instead of
+# taking memory and CPU from other work.
 services:
   db:
     image: postgres:16-alpine
     container_name: meridian-db
-    restart: unless-stopped
     environment:
       POSTGRES_USER: meridian
       POSTGRES_PASSWORD: meridian
@@ -25,7 +26,6 @@ services:
     # single-node KRaft (no ZooKeeper) — the event backbone (ROADMAP phase 2)
     image: apache/kafka:3.9.0
     container_name: meridian-kafka
-    restart: unless-stopped
     environment:
       KAFKA_CLUSTER_ID: 1ipWTG-ZQviT0CHS7GsyrA
       KAFKA_NODE_ID: 1
@@ -60,7 +60,6 @@ services:
     # database so workflow history never competes with market data
     image: postgres:16-alpine
     container_name: meridian-temporal-db
-    restart: unless-stopped
     environment:
       POSTGRES_USER: temporal
       POSTGRES_PASSWORD: temporal
@@ -78,7 +77,6 @@ services:
     # and resolution → settlement run here instead of in the API process
     image: temporalio/auto-setup:1.29.7
     container_name: meridian-temporal
-    restart: unless-stopped
     depends_on:
       temporal-db:
         condition: service_healthy
@@ -110,7 +108,6 @@ services:
     # Everything touching it fails open — the API stays correct without it.
     image: redis:7-alpine
     container_name: meridian-redis
-    restart: unless-stopped
     command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
     ports:
       # host 6399 — 6379 is commonly taken by a local Redis
@@ -125,11 +122,12 @@ services:
   # Every meridian process pushes OTLP to the collector; Prometheus scrapes
   # the collector, Tempo stores traces, Grafana reads both. The order-
   # pipeline dashboard lives in docker/grafana/dashboards/.
+  # Optional: `COMPOSE_PROFILES=obs make dev` (or `make db`) starts it.
 
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.120.0
     container_name: meridian-otel
-    restart: unless-stopped
+    profiles: ["obs"]
     command: ["--config=/etc/otelcol/config.yaml"]
     volumes:
       - ./docker/otel-collector.yaml:/etc/otelcol/config.yaml:ro
@@ -140,7 +138,7 @@ services:
   prometheus:
     image: prom/prometheus:v3.1.0
     container_name: meridian-prometheus
-    restart: unless-stopped
+    profiles: ["obs"]
     volumes:
       - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
@@ -150,7 +148,7 @@ services:
     # trace storage on a throwaway volume — dev-only, no object store
     image: grafana/tempo:2.7.0
     container_name: meridian-tempo
-    restart: unless-stopped
+    profiles: ["obs"]
     # the image runs as uid 10001, which can't mkdir inside a fresh
     # root-owned named volume; dev container just runs as root
     user: "0:0"
@@ -163,7 +161,7 @@ services:
   grafana:
     image: grafana/grafana:11.5.0
     container_name: meridian-grafana
-    restart: unless-stopped
+    profiles: ["obs"]
     environment:
       # local dev dashboard — no login friction
       GF_AUTH_ANONYMOUS_ENABLED: "true"
