@@ -70,16 +70,17 @@ Install Docker with Compose, Node.js 22, pnpm 12.8.1, and uv with Python
 make dev
 ```
 
-One command from cold start: Postgres, Kafka, Redis, Temporal, and the
-observability pipeline on compose, Alembic migrations, the idempotent demo
-seed, the API on `:8393`, the web app on **http://localhost:3001** (3000 was
-taken on this machine), and the Temporal lifecycle worker. First run
+One command from cold start: Postgres, Kafka, Redis and Temporal on compose,
+Alembic migrations, the idempotent demo seed, the API on `:8393`, the web app
+on **http://localhost:3001** (3000 was taken on this machine), and the
+Temporal lifecycle worker. First run
 installs workspace dependencies automatically (pnpm); Ctrl-C (or either
 process dying) stops everything. `make help` lists the pieces (`db`, `api`,
 `web`, `worker`, `migrate`, `seed`, `events`, `load`, `down`) for running
-them alone. Dashboards come up with the stack: **Grafana** at
-http://localhost:3002 (order pipeline: latency percentiles, cache hit
-ratio, outbox + consumer lag) and Prometheus at http://localhost:9091;
+them alone. Dashboards are opt-in, to save memory:
+`COMPOSE_PROFILES=obs make dev` adds **Grafana** at http://localhost:3002
+(order pipeline: latency percentiles, cache hit ratio, outbox + consumer
+lag) and Prometheus at http://localhost:9091;
 traces are in Grafana's Explore → Tempo. The Temporal UI is opt-in:
 `docker compose --profile ui up` → http://localhost:8081.
 

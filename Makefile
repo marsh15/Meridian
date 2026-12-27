@@ -8,11 +8,11 @@ help: ## List targets
 dev: ## Full dev stack: Postgres + migrations + seed + API + web (Ctrl-C stops all)
 	./scripts/dev.sh
 
-db: ## Start Postgres + Kafka + Redis + telemetry, wait until healthy
+db: ## Start Postgres + Kafka + Redis + Temporal, wait until healthy (COMPOSE_PROFILES=obs adds telemetry)
 	docker compose up -d --wait
 
 down: ## Stop the compose stack
-	docker compose down
+	docker compose --profile obs --profile ui down
 
 kafka-topics: ## Provision the exchange.* topics (idempotent)
 	./scripts/provision-topics.sh

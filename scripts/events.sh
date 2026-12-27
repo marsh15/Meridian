@@ -5,6 +5,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# telemetry goes to the collector only when COMPOSE_PROFILES=obs started it
+otlp_endpoint=""
+case ",${COMPOSE_PROFILES:-}," in *,obs,*) otlp_endpoint=http://localhost:4319 ;; esac
+
 pids=()
 cleanup() {
   trap - EXIT INT TERM
@@ -17,11 +21,11 @@ trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
 echo "==> relay   outbox → exchange.trade-events / exchange.market-events"
-(cd services/api && OTLP_ENDPOINT=http://localhost:4319 exec uv run python -m relay) &
+(cd services/api && OTLP_ENDPOINT="$otlp_endpoint" exec uv run python -m relay) &
 pids+=($!)
 
 echo "==> consumers  candles · volume · analytics  (group per read model)"
-(cd services/api && OTLP_ENDPOINT=http://localhost:4319 exec uv run python -m consumers) &
+(cd services/api && OTLP_ENDPOINT="$otlp_endpoint" exec uv run python -m consumers) &
 pids+=($!)
 
 while kill -0 "${pids[@]}" >/dev/null 2>&1; do
