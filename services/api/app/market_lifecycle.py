@@ -88,10 +88,13 @@ async def _pay_and_clear_book(
     """End of a market's book, for settlement and cancellation alike: credit
     each trader, empty every position, journal the payments, and drain what
     is left in escrow (LMSR subsidy or surplus) to the system account."""
-    for user_id, cents in payouts:
+    if payouts:
         await session.execute(
-            text("UPDATE users SET balance_cents = balance_cents + :c WHERE id = :id"),
-            {"c": cents, "id": user_id},
+            text("UPDATE users SET balance_cents = balance_cents + p.cents "
+                 "FROM (SELECT user_id, SUM(cents) AS cents "
+                 "FROM unnest(CAST(:ids AS integer[]), CAST(:amounts AS bigint[])) "
+                 "AS input(user_id, cents) GROUP BY user_id) p WHERE users.id = p.user_id"),
+            {"ids": [uid for uid, _ in payouts], "amounts": [c for _, c in payouts]},
         )
     await session.execute(
         text("UPDATE positions SET shares = 0, cost_cents = 0 WHERE market_id = :m"),
