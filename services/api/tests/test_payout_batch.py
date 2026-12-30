@@ -23,6 +23,9 @@ async def test_batch_order_precision_filtering_and_rollback(client, alice, bob):
         before = (await session.execute(text(
             "SELECT balance_cents FROM users WHERE id = :id"), {"id": alice["id"]}
         )).scalar_one()
+        bob_before = (await session.execute(text(
+            "SELECT balance_cents FROM users WHERE id = :id"), {"id": bob["id"]}
+        )).scalar_one()
         await _pay_and_clear_book(
             session, mid, [(alice["id"], big), (bob["id"], 0),
                            (alice["id"], 7), (bob["id"], -3)],
@@ -44,6 +47,10 @@ async def test_batch_order_precision_filtering_and_rollback(client, alice, bob):
             "SELECT balance_cents FROM users WHERE id = :id"), {"id": alice["id"]}
         )).scalar_one()
         assert balance == before + big + 7
+        # an amount the journal skips must not move the balance either
+        assert (await session.execute(text(
+            "SELECT balance_cents FROM users WHERE id = :id"), {"id": bob["id"]}
+        )).scalar_one() == bob_before
         assert (await session.execute(text(
             "SELECT shares, cost_cents FROM positions WHERE user_id = :uid AND market_id = :mid"
         ), {"uid": alice["id"], "mid": mid})).one() == (0, 0)

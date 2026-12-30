@@ -244,7 +244,7 @@ async def post_payouts(
         {"ids": ids},
     )
     escrow = await account_id(session, kind=KIND_MARKET_ESCROW, market_id=market_id)
-    await session.execute(
+    posted = await session.execute(
         text("INSERT INTO ledger_entries (transaction_id, account_id, direction, "
              "amount_cents, ref_type, market_id, memo) "
              "SELECT :tx, legs.account_id, legs.direction, legs.amount, :ref, :market, :memo "
@@ -259,6 +259,9 @@ async def post_payouts(
          "ref": ref_type, "market": market_id, "memo": memo, "escrow": escrow,
          "total": sum(amounts), "last": len(payouts) + 1},
     )
+    if posted.rowcount != len(payouts) + 1:  # the join dropped a payee
+        raise ValueError(f"payout for market {market_id}: posted {posted.rowcount} legs, "
+                         f"expected {len(payouts) + 1}")
 
 
 async def reconcile(session: AsyncSession) -> dict[str, Any]:

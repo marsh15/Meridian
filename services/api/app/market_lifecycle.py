@@ -88,6 +88,9 @@ async def _pay_and_clear_book(
     """End of a market's book, for settlement and cancellation alike: credit
     each trader, empty every position, journal the payments, and drain what
     is left in escrow (LMSR subsidy or surplus) to the system account."""
+    # the balances and the journal must see the same payments: the journal
+    # has no entry for an amount that isn't positive
+    payouts = [(uid, cents) for uid, cents in payouts if cents > 0]
     if payouts:
         await session.execute(
             text("UPDATE users SET balance_cents = balance_cents + p.cents "
