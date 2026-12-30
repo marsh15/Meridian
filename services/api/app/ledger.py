@@ -147,6 +147,10 @@ async def post_entries(
     commit; checking here too gives a synchronous error at the call site."""
     if not entries:
         return
+    if any(e["user_id"] is not None and e["market_id"] is not None for e in entries):
+        # it would open a second cash account for the user, which no page
+        # adds up; the market belongs in ref_market_id
+        raise ValueError("a ledger account belongs to a user or a market, not both")
     debits = sum(e["amount_cents"] for e in entries if e["direction"] == "debit")
     credits = sum(e["amount_cents"] for e in entries if e["direction"] == "credit")
     if debits != credits:
@@ -187,10 +191,6 @@ async def _insert_legs(
                     SELECT id FROM ledger_accounts
                     WHERE kind = leg.kind AND user_id = leg.user_id
                       AND market_id IS NULL AND leg.market_id IS NULL
-                    UNION ALL
-                    SELECT id FROM ledger_accounts
-                    WHERE kind = leg.kind AND user_id = leg.user_id
-                      AND market_id = leg.market_id
                     UNION ALL
                     SELECT id FROM ledger_accounts
                     WHERE kind = leg.kind AND user_id IS NULL AND leg.user_id IS NULL

@@ -345,10 +345,7 @@ async def test_legs_post_in_one_statement_and_missing_accounts_are_created(clien
             Entry(KIND_MARKET_ESCROW, "credit", 9, market_id=mid, ref_type="refund"),
             Entry(KIND_USER_CASH, "debit", 5, user_id=alice["id"], ref_type="refund"),
             Entry(KIND_USER_CASH, "debit", 1, user_id=bob["id"], ref_type="refund"),
-            Entry(KIND_SYSTEM, "credit", 3, ref_type="refund"),
-            # no caller keys an account on both, but the schema allows it
-            Entry(KIND_USER_CASH, "credit", 1, user_id=bob["id"], market_id=mid,
-                  ref_type="refund"),
+            Entry(KIND_SYSTEM, "credit", 4, ref_type="refund"),
         ]
         sent = []
 
@@ -374,8 +371,7 @@ async def test_legs_post_in_one_statement_and_missing_accounts_are_created(clien
                 (KIND_MARKET_ESCROW, None, mid, "credit", 9, mid, None),
                 (KIND_USER_CASH, alice["id"], None, "debit", 5, None, None),
                 (KIND_USER_CASH, bob["id"], None, "debit", 1, None, None),
-                (KIND_SYSTEM, None, None, "credit", 3, None, None),
-                (KIND_USER_CASH, bob["id"], mid, "credit", 1, mid, None),
+                (KIND_SYSTEM, None, None, "credit", 4, None, None),
             ]
         await session.commit()  # the deferred balance check accepts both
 
@@ -396,3 +392,19 @@ async def test_two_first_trades_share_one_new_account(client, alice):
         await asyncio.wait_for(waiting, timeout=5)
         await two.commit()
     assert await _ledger_balance(KIND_MARKET_ESCROW, market_id=mid) == 6
+
+
+async def test_a_user_never_gets_a_second_cash_account(client, alice):
+    slug = (await _create_market(client))["slug"]
+    async with SessionFactory() as session, session.begin():
+        mid = (await session.execute(
+            text("SELECT id FROM markets WHERE slug = :s"), {"s": slug})).scalar_one()
+        with pytest.raises(ValueError, match="not both"):
+            await post_entries(session, "both", [
+                Entry(KIND_USER_CASH, "debit", 1, user_id=alice["id"], market_id=mid,
+                      ref_type="mint"),
+                Entry(KIND_SYSTEM, "credit", 1, ref_type="mint"),
+            ])
+        assert (await session.execute(
+            text("SELECT count(*) FROM ledger_accounts WHERE user_id = :u"),
+            {"u": alice["id"]})).scalar_one() == 1
