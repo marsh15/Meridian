@@ -30,6 +30,9 @@ async def test_a_checkout_pings_once(client, monkeypatch):
         sent.append(query)
         return await execute(self, query, *args, **kwargs)
 
+    # an empty pool, so that the second checkout reuses the first's connection:
+    # a new one isn't pinged
+    await engine.dispose()
     async with engine.connect() as conn:
         await conn.execute(text("SELECT 1"))
     monkeypatch.setattr(asyncpg.Connection, "execute", spy)
