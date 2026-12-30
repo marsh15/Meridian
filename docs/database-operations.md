@@ -159,11 +159,17 @@ new column on `markets`. After deleting, editing or bulk
 loading trades by hand, correct the totals:
 
 ```sql
+BEGIN;
+LOCK TABLE markets IN EXCLUSIVE MODE; -- orders wait, pages still load
 UPDATE markets m SET traded_cents = COALESCE(t.cents, 0), trader_count = COALESCE(t.traders, 0)
 FROM markets x LEFT JOIN (SELECT market_id, SUM(amount_cents) AS cents,
   COUNT(DISTINCT user_id) AS traders FROM trades GROUP BY 1) t ON t.market_id = x.id
 WHERE x.id = m.id;
+COMMIT;
 ```
+
+The lock comes first: without it, an order finishing during the update would
+have its trade counted by the trigger and then overwritten.
 
 Live is expected to be at `m0009`. Confirm with `check` first. The pending
 revisions differ in what they demand of the running code:
