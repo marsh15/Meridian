@@ -38,6 +38,12 @@ def _ping(connection: Any) -> bool:
 
 engine.sync_engine.dialect.do_ping = _ping
 SessionFactory = async_sessionmaker(engine, expire_on_commit=False)
+# For code that only reads: same pool, no BEGIN and ROLLBACK around it, which
+# are two more round trips. At READ COMMITTED each statement sees its own
+# snapshot either way. Never write through it: each statement would commit
+# by itself. tests/test_read_sessions.py checks every GET.
+ReadSessionFactory = async_sessionmaker(
+    engine.execution_options(isolation_level="AUTOCOMMIT"), expire_on_commit=False)
 
 
 class Base(DeclarativeBase):
@@ -46,4 +52,10 @@ class Base(DeclarativeBase):
 
 async def get_session() -> AsyncIterator[AsyncSession]:
     async with SessionFactory() as session:
+        yield session
+
+
+async def get_read_session() -> AsyncIterator[AsyncSession]:
+    """For GET endpoints. Anything that writes takes get_session."""
+    async with ReadSessionFactory() as session:
         yield session

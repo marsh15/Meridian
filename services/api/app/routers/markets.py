@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import ledger, metrics
 from app.amm import B, opening_q, price_yes, sell_cents, shares_for_dollars
 from app.config import CATEGORIES, settings
-from app.db import get_session
+from app.db import get_read_session, get_session
 from app.deps import current_user, require_user
 from app.events import record_event
 from app.ratelimit import aggregate_limit, create_market_limit, order_limit, report_limit
@@ -159,7 +159,7 @@ async def list_markets(
     cursor: str | None = Query(None, max_length=80),
     category: str | None = Query(None, max_length=40),
     q: str | None = Query(None, max_length=100),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     """Newest-first page of markets. `nextCursor` (the last slug) continues
     the walk by (created_at, id), so a market opened meanwhile can't shift
@@ -216,7 +216,7 @@ def reset_categories_memo() -> None:
 
 
 @router.get("/categories")
-async def list_categories(session: AsyncSession = Depends(get_session)) -> dict:
+async def list_categories(session: AsyncSession = Depends(get_read_session)) -> dict:
     """Per-category totals over every market, each with its biggest markets
     by volume. The paged list can't answer either from one page."""
     if (fresh := _fresh_categories()) is not None:
@@ -387,7 +387,7 @@ async def create_market(
 async def market_detail(
     slug: str,
     user: dict | None = Depends(current_user),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     m = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
     if m is None:
@@ -447,7 +447,7 @@ async def market_trades(
     slug: str,
     limit: int = Query(TRADES_PAGE_DEFAULT, ge=1, le=TRADES_PAGE_MAX),
     before_id: int | None = None,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     m = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
     if m is None:
@@ -461,7 +461,7 @@ async def market_history(
     slug: str,
     limit: int = Query(HISTORY_PAGE_DEFAULT, ge=1, le=HISTORY_PAGE_MAX),
     before_id: int | None = None,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     m = await load_market(session, " WHERE m.slug = :slug", {"slug": slug})
     if m is None:
@@ -517,7 +517,7 @@ async def market_candles(
     slug: str,
     request: Request,
     range: str = Query("1d", pattern="^(1h|6h|1d|1w|1m|all)$"),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     """OHLCV candles for the chart, bucketed server-side from price_history
     (prices) and trades (volume) with date_bin. Also returns lifecycle
@@ -1082,7 +1082,7 @@ async def report_market(
 
 
 @router.get("/health")
-async def health(session: AsyncSession = Depends(get_session)) -> dict:
+async def health(session: AsyncSession = Depends(get_read_session)) -> dict:
     try:
         behind = await missing_migration(session)
     except Exception as err:

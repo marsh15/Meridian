@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import metrics
 from app.config import settings
-from app.db import SessionFactory, get_session
+from app.db import SessionFactory, get_read_session, get_session
 from app.deps import require_user
 from app.intel import briefs, explain, usage
 from app.intel.provider import LLMError, LLMNotConfigured, LLMTimeout, LLMUnavailable
@@ -106,7 +106,7 @@ async def intel_status() -> dict:
 
 @router.get("/markets/{slug}/brief")
 async def get_brief(
-    slug: str, session: AsyncSession = Depends(get_session)
+    slug: str, session: AsyncSession = Depends(get_read_session)
 ) -> dict:
     m = await _market_or_404(session, slug)
     cached = await briefs.load_fresh_brief(session, m["id"])
@@ -142,7 +142,7 @@ RANGE = Query("1d", pattern="^(1h|6h|1d|1w|1m|all)$")
 async def get_explanation(
     slug: str,
     range: str = RANGE,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     m = await _market_or_404(session, slug)
     cached = await explain.load_fresh_explanation(session, m["id"], range)

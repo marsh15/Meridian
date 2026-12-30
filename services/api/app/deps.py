@@ -4,7 +4,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import text
 
 from app.config import settings
-from app.db import SessionFactory
+from app.db import ReadSessionFactory
 from app.security import session_digest
 
 
@@ -16,7 +16,7 @@ async def current_user(request: Request) -> dict[str, Any] | None:
     token = request.cookies.get(settings.session_cookie)
     if not token:
         return None
-    async with SessionFactory() as session:
+    async with ReadSessionFactory() as session:
         row = (
             await session.execute(
                 text(
