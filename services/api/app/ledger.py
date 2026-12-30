@@ -233,16 +233,35 @@ async def post_payouts(
     if not payouts:
         return
     memo = memo or f"resolution market {market_id}"
-    legs = [
-        Entry(KIND_USER_CASH, "debit", amt, user_id=uid, ref_type=ref_type,
-              ref_market_id=market_id, memo=memo)
-        for uid, amt in payouts
-    ]
-    legs.append(Entry(
-        KIND_MARKET_ESCROW, "credit", sum(amt for _, amt in payouts),
-        market_id=market_id, ref_type=ref_type, memo=memo,
-    ))
-    await post_entries(session, new_transaction_id(), legs)
+    ids = [uid for uid, _ in payouts]
+    amounts = [amt for _, amt in payouts]
+    # A separate statement is essential: ON CONFLICT may wait for another
+    # transaction whose account is not visible to the INSERT's snapshot.
+    await session.execute(
+        text("INSERT INTO ledger_accounts (kind, user_id) "
+             "SELECT 'user_cash', uid FROM unnest(CAST(:ids AS integer[])) AS uid "
+             "GROUP BY uid ORDER BY uid ON CONFLICT DO NOTHING"),
+        {"ids": ids},
+    )
+    escrow = await account_id(session, kind=KIND_MARKET_ESCROW, market_id=market_id)
+    posted = await session.execute(
+        text("INSERT INTO ledger_entries (transaction_id, account_id, direction, "
+             "amount_cents, ref_type, market_id, memo) "
+             "SELECT :tx, legs.account_id, legs.direction, legs.amount, :ref, :market, :memo "
+             "FROM (SELECT a.id AS account_id, 'debit' AS direction, p.amount, p.ord "
+             "FROM unnest(CAST(:ids AS integer[]), CAST(:amounts AS bigint[])) "
+             "WITH ORDINALITY AS p(uid, amount, ord) "
+             "JOIN ledger_accounts a ON a.kind = 'user_cash' AND a.user_id = p.uid "
+             "AND a.market_id IS NULL UNION ALL "
+             "SELECT :escrow, 'credit', CAST(:total AS bigint), "
+             "CAST(:last AS bigint)) legs ORDER BY legs.ord"),
+        {"tx": new_transaction_id(), "ids": ids, "amounts": amounts,
+         "ref": ref_type, "market": market_id, "memo": memo, "escrow": escrow,
+         "total": sum(amounts), "last": len(payouts) + 1},
+    )
+    if posted.rowcount != len(payouts) + 1:  # the join dropped a payee
+        raise ValueError(f"payout for market {market_id}: posted {posted.rowcount} legs, "
+                         f"expected {len(payouts) + 1}")
 
 
 async def reconcile(session: AsyncSession) -> dict[str, Any]:
