@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db import get_session
+from app.db import get_read_session
 from app.routers.ledger import (
     NET_MINTED_SUM,
     USER_CASH_SUM,
@@ -64,14 +64,14 @@ async def profile_positions(
     user_id: int = Path(gt=0, le=2_147_483_647),
     limit: int = Query(POSITIONS_PAGE_DEFAULT, ge=1, le=POSITIONS_PAGE_MAX),
     cursor: str | None = Query(None, pattern=r"^\d{1,18}-\d{1,10}$"),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     positions, next_cursor = await _positions_page(session, user_id, limit, cursor)
     return {"positions": positions, "nextCursor": next_cursor}
 
 
 @router.get("/users/id/{user_id}")
-async def profile_by_id(user_id: str, session: AsyncSession = Depends(get_session)) -> dict:
+async def profile_by_id(user_id: str, session: AsyncSession = Depends(get_read_session)) -> dict:
     # an address someone mistyped is a missing page, not a bad request
     if not re.fullmatch(r"[0-9]{1,10}", user_id) or not 0 < int(user_id) <= 2_147_483_647:
         raise HTTPException(404, "Trader not found.")
@@ -83,7 +83,7 @@ async def profile_by_id(user_id: str, session: AsyncSession = Depends(get_sessio
 
 
 @router.get("/users/{name}")
-async def user_profile(name: str, session: AsyncSession = Depends(get_session)) -> dict:
+async def user_profile(name: str, session: AsyncSession = Depends(get_read_session)) -> dict:
     user = (await session.execute(
         text("SELECT id, display_name, created_at FROM users "
              "WHERE lower(display_name) = lower(:n)"),

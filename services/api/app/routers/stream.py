@@ -24,7 +24,7 @@ from sqlalchemy import text
 from starlette.types import Receive, Scope, Send
 
 from app.config import settings
-from app.db import SessionFactory
+from app.db import ReadSessionFactory
 from app.fanout import tick_hub
 from app.views import market_status, yes_price_cents
 
@@ -53,7 +53,7 @@ async def _market_snapshot(slug: str) -> dict | None:
     # Starlette cancels the stream at every await after disconnect. Shield the
     # short read through session close, never the long-lived event loop.
     with anyio.CancelScope(shield=True):
-        async with SessionFactory() as session, asyncio.timeout(SNAPSHOT_TIMEOUT_S):
+        async with ReadSessionFactory() as session, asyncio.timeout(SNAPSHOT_TIMEOUT_S):
             row = (
                 await session.execute(
                     text(
@@ -188,7 +188,7 @@ async def stream_market(slug: str) -> StreamingResponse:
     # yield-dependency would hold its pooled connection (in an open read
     # transaction) until the stream ends — minutes per viewer — and ~15
     # concurrent viewers would exhaust the pool for the whole API.
-    async with SessionFactory() as session:
+    async with ReadSessionFactory() as session:
         exists = await session.execute(
             text("SELECT 1 FROM markets WHERE slug = :s AND hidden_at IS NULL"), {"s": slug})
         if exists.first() is None:

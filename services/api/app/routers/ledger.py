@@ -7,7 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.db import get_session
+from app.db import get_read_session
 from app.deps import require_user
 from app.ledger import reconcile
 from app.ratelimit import aggregate_limit, reconcile_limit
@@ -50,7 +50,7 @@ def position_price_cents(p) -> int:
 @router.get("/ledger/reconcile")
 async def get_reconcile(
     user: dict = Depends(reconcile_limit),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     """The audit proof, for signed-in users: every transaction balanced,
     Σ debits == Σ credits, and users.balance_cents equal to the user_cash
@@ -61,7 +61,7 @@ async def get_reconcile(
 
 @router.get("/leaderboard", dependencies=[Depends(aggregate_limit)])
 async def leaderboard(
-    limit: int = 20, session: AsyncSession = Depends(get_session)
+    limit: int = 20, session: AsyncSession = Depends(get_read_session)
 ) -> dict:
     limit = max(1, min(limit, 100))
     # Rank first, then total volume for the winners only. Cash is
@@ -127,7 +127,7 @@ async def leaderboard(
 @router.get("/portfolio")
 async def portfolio(
     user: dict = Depends(require_user),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_read_session),
 ) -> dict:
     cash = (
         await session.execute(

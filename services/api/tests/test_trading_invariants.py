@@ -212,8 +212,9 @@ async def test_more_settlements_at_once_than_connections(client, monkeypatch):
     slugs = [(await _market())[1] for _ in range(6)]
     small = create_async_engine(TEST_DSN, pool_size=2, max_overflow=0, pool_timeout=5)
     factory = async_sessionmaker(small, expire_on_commit=False)
-    for module in (db, deps, market_lifecycle):
+    for module in (db, market_lifecycle):
         monkeypatch.setattr(module, "SessionFactory", factory)
+    monkeypatch.setattr(deps, "ReadSessionFactory", factory)
     try:
         answers = await asyncio.gather(*(
             creator_post(f"/api/markets/{slug}/{'cancel' if i % 2 else 'resolve'}",
