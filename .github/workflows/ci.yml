@@ -124,9 +124,14 @@ jobs:
         run: pnpm --filter meridian-web build
 
   e2e:
-    name: e2e — Playwright on the deployed profile
+    name: e2e — Playwright on the deployed profile (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false # one shard's failure must not cancel another's evidence
+      matrix:
+        # each has its own database and stack; tests in a shard run in turn
+        shard: [1, 2, 3]
     services:
       postgres:
         image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
@@ -164,10 +169,13 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Install Chromium
-        run: pnpm --filter meridian-web exec playwright install --with-deps chromium
+        # headless only, so no full Chrome. The runner image already has the
+        # system libraries; --with-deps spent 13 s of apt on extra fonts
+        run: pnpm --filter meridian-web exec playwright install --only-shell chromium
 
       - name: Browser tests
-        run: pnpm --filter meridian-web test:e2e
+        # fully parallel here only means shards may split a file
+        run: pnpm --filter meridian-web test:e2e --shard=${{ matrix.shard }}/3 --fully-parallel
 
       # screenshot, video and trace of each failed test, and the HTML report.
       # cancelled() covers a job that ran out of time.
@@ -175,7 +183,7 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: playwright-failures
+          name: playwright-failures-${{ matrix.shard }}
           path: |
             apps/web/test-results
             apps/web/playwright-report
