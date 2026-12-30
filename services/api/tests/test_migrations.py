@@ -143,6 +143,8 @@ def test_a_database_with_a_history_reaches_head(alembic):
     # the oldest keeps the name; the next free suffix skips the one taken
     assert sql("SELECT display_name FROM users ORDER BY id") == [("Sam",), ("sam 3",), ("Sam 2",)]
     assert sql("SELECT cost_cents FROM positions") == [(5_000,)]
+    assert sql("SELECT traded_cents, trader_count FROM markets ORDER BY id") == [
+        (15_000, 1), (0, 0)]
     assert all(validated for *_, validated in schema()["constraints"])
 
 

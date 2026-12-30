@@ -236,19 +236,15 @@ async def _load_categories(session: AsyncSession) -> dict:
     totals = (
         await session.execute(
             text("""
-                WITH activity AS (
-                    SELECT market_id, SUM(amount_cents) AS cents, COUNT(DISTINCT user_id) AS traders
-                    FROM trades GROUP BY market_id
-                ), ranked AS (
-                    SELECT m.id, m.category,
-                           m.seed_volume_cents + COALESCE(a.cents, 0) AS cents,
-                           m.seed_traders + COALESCE(a.traders, 0) AS traders,
+                WITH ranked AS (
+                    SELECT id, category,
+                           seed_volume_cents + traded_cents AS cents,
+                           seed_traders + trader_count AS traders,
                            row_number() OVER (
-                               PARTITION BY m.category
-                               ORDER BY m.seed_volume_cents + COALESCE(a.cents, 0) DESC, m.id DESC
+                               PARTITION BY category
+                               ORDER BY seed_volume_cents + traded_cents DESC, id DESC
                            ) AS rank
-                    FROM markets m LEFT JOIN activity a ON a.market_id = m.id
-                    WHERE m.hidden_at IS NULL
+                    FROM markets WHERE hidden_at IS NULL
                 )
                 SELECT category, COUNT(*) AS count, SUM(cents) AS cents, SUM(traders) AS traders,
                        array_agg(id ORDER BY rank) FILTER (WHERE rank <= :top) AS top_ids
@@ -373,8 +369,7 @@ async def create_market(
     reset_categories_memo()
     return {
         "market": market_view(
-            {**m, "creator_name": user["display_name"], "trade_volume_cents": 0,
-             "trade_traders": 0, "price_24h_ago": None},
+            {**m, "creator_name": user["display_name"], "price_24h_ago": None},
             history=[int(p)],
         )
     }
