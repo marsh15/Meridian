@@ -61,6 +61,9 @@ class Market(Base):
     outcome: Mapped[str | None] = mapped_column(Text, nullable=True)
     seed_volume_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     seed_traders: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # kept by a trigger on trades (m0018), never written by the app
+    traded_cents: Mapped[int] = mapped_column(BigInteger, server_default="0", nullable=False)
+    trader_count: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
     event_seq: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

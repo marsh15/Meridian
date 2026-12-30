@@ -150,6 +150,21 @@ unchanged against it. Apply it after `m0015`, which repairs costs.
 `m0017` adds reports, hidden markets and the error log. Older code ignores
 it, but the new release can't list markets without it.
 
+`m0018` stores each market's volume and number of traders, kept by a trigger
+on `trades`. It holds a lock on `markets` while it adds up existing trades
+(0.15 s for 200,000), and gives up after 5 s if an order is in the way: run it
+again. Older code keeps working against it, apart from one failed request per
+process: its cached plan for `SELECT m.*` has to be prepared again, as after any
+new column on `markets`. After deleting, editing or bulk
+loading trades by hand, correct the totals:
+
+```sql
+UPDATE markets m SET traded_cents = COALESCE(t.cents, 0), trader_count = COALESCE(t.traders, 0)
+FROM markets x LEFT JOIN (SELECT market_id, SUM(amount_cents) AS cents,
+  COUNT(DISTINCT user_id) AS traders FROM trades GROUP BY 1) t ON t.market_id = x.id
+WHERE x.id = m.id;
+```
+
 Live is expected to be at `m0009`. Confirm with `check` first. The pending
 revisions differ in what they demand of the running code:
 
@@ -159,6 +174,7 @@ revisions differ in what they demand of the running code:
 | `m0011` | renames `sessions.token` → `token_hash` and hashes existing tokens in place, so current cookies stay valid | **no**: old code reads `token`, new code reads `token_hash` |
 | `m0012` | retention indexes only | yes |
 | `m0013`–`m0017` | read indexes, AI usage, cost repair, state checks, moderation | yes |
+| `m0018` | stored market totals | yes |
 
 Order:
 

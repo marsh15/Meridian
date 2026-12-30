@@ -1,6 +1,6 @@
 """Read-side query + response shaping, ported from the Express MARKET_SELECT
-and marketView. Kept as SQL text because the shape (subqueries for volume,
-traders, 24h-ago price) is effectively a reporting view."""
+and marketView. Kept as SQL text because the shape (creator, 24h-ago price)
+is effectively a reporting view."""
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -14,8 +14,6 @@ from app.config import settings
 MARKET_SELECT_SQL = """
     SELECT m.*,
       u.display_name AS creator_name,
-      activity.trade_volume_cents,
-      activity.trade_traders,
       -- a market younger than a day has moved since it opened
       COALESCE(
         (SELECT price_cents FROM price_history h
@@ -25,11 +23,6 @@ MARKET_SELECT_SQL = """
            ORDER BY h.created_at, h.id LIMIT 1)) AS price_24h_ago
     FROM markets m
     LEFT JOIN users u ON u.id = m.creator_id
-    CROSS JOIN LATERAL (
-      SELECT COALESCE(SUM(amount_cents), 0) AS trade_volume_cents,
-             COUNT(DISTINCT user_id) AS trade_traders
-      FROM trades t WHERE t.market_id = m.id
-    ) activity
 """
 
 
@@ -79,8 +72,8 @@ def market_view(m: Any, **extras: Any) -> dict:
         "change24h": change,
         "status": market_status(m["status"], m["closes_at"]),
         "outcome": m["outcome"],
-        "volumeCents": int(m["seed_volume_cents"]) + int(m["trade_volume_cents"] or 0),
-        "traders": int(m["seed_traders"]) + int(m["trade_traders"] or 0),
+        "volumeCents": int(m["seed_volume_cents"]) + int(m["traded_cents"]),
+        "traders": int(m["seed_traders"]) + int(m["trader_count"]),
         "creatorName": m["creator_name"],
         "creatorId": m["creator_id"],
         "autoCancelAt": _auto_cancel_at(m),
