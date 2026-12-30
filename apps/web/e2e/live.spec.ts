@@ -41,6 +41,7 @@ test("a card on the home page moves its price, change and volume together", asyn
 }) => {
   const creator = await playwright.request.newContext({ baseURL });
   const { slug } = await traderOnFreshMarket(page, creator, baseURL!, 30);
+  await page.clock.install(); // time runs as usual until it is moved below
   await page.goto("/");
   const card = page.locator(`main a[href="/market/${slug}"]`).first();
   await expect(card).toContainText("Yes 30¢");
@@ -52,6 +53,8 @@ test("a card on the home page moves its price, change and volume together", asyn
   await expect(card).toContainText(`Yes ${market.price}¢`);
   await expect(card).toContainText(`${market.price - 30}¢`);
   // volume isn't in a tick: it follows within half a minute
-  await expect(card).toContainText("$200 vol", { timeout: 45_000 });
+  await expect(card).toContainText("$0 vol");
+  await page.clock.fastForward(30_000);
+  await expect(card).toContainText("$200 vol");
   await creator.dispose();
 });
