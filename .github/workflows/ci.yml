@@ -192,6 +192,8 @@ jobs:
           persist-credentials: false
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          cleanup: false # the runner is thrown away; tidying it took 10 s
 
       # the deploy image must keep building: the same Dockerfile Render builds
       - name: Build image
@@ -202,7 +204,10 @@ jobs:
           load: true
           tags: meridian:ci
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Only main writes. Other branches can't read a PR's cache, yet each
+          # PR spent two minutes uploading 700 MB, which filled the
+          # repository's 10 GB and evicted the layers everyone can read.
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,ignore-error=true' || '' }}
 
       - name: Verify runtime permissions
         run: |
@@ -211,11 +216,13 @@ jobs:
             test -x /srv/entrypoint.sh
             test -x /srv/api/.venv/bin/python
             test -r /srv/web/apps/web/server.js
-            for path in /srv /srv/entrypoint.sh /srv/api /srv/api/app /srv/api/.venv /opt/uv-python /srv/web/apps/web/server.js; do
-              test ! -w "$path"
-            done
             test -w /srv/web/apps/web/.next/cache
+            wrong=$(find /srv /opt/uv-python -path /srv/web/apps/web/.next/cache -prune \
+              -o ! -type l \( -writable -o ! -readable \) -print)
+            test -z "$wrong" || { echo "writable or unreadable: $wrong"; exit 1; }
           '
+          docker image ls meridian:ci
+          docker history --format '{{.Size}}\t{{.CreatedBy}}' meridian:ci | cut -c1-90 | head -12
 
       # the same image, migrations and entrypoint a deploy uses, against an
       # empty database: catches what a successful build can't

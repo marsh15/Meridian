@@ -76,9 +76,14 @@ COPY deploy/entrypoint.sh /srv/entrypoint.sh
 # not write it, so a compromised process can't rewrite the app's code,
 # venv or bundle. Root keeps ownership; only Next's runtime cache (image
 # optimizer, fetch cache) is writable.
+# COPY keeps the checkout's modes, which a strict umask can make unreadable,
+# so they are set here, but only on files that need it: a recursive chown or
+# chmod stores a second copy of every file it visits, changed or not.
 RUN groupadd -r app && useradd -r -g app -d /nonexistent -s /usr/sbin/nologin app \
- && chown -R root:root /srv /opt/uv-python \
- && chmod -R u=rwX,go=rX /srv /opt/uv-python \
+ && find /srv /opt/uv-python \( ! -user root -o ! -group root \) -exec chown -h root:root {} + \
+ && find /srv /opt/uv-python ! -type l \( \
+      \( \( -type d -o -perm /111 \) ! -perm 755 \) -o \( ! -type d ! -perm /111 ! -perm 644 \) \
+    \) -exec chmod u=rwX,go=rX {} + \
  && chmod 0755 /srv/entrypoint.sh \
  && mkdir -p /srv/web/apps/web/.next/cache \
  && chown app:app /srv/web/apps/web/.next/cache
