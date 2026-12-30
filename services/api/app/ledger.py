@@ -189,6 +189,10 @@ async def _insert_legs(
                       AND market_id IS NULL AND leg.market_id IS NULL
                     UNION ALL
                     SELECT id FROM ledger_accounts
+                    WHERE kind = leg.kind AND user_id = leg.user_id
+                      AND market_id = leg.market_id
+                    UNION ALL
+                    SELECT id FROM ledger_accounts
                     WHERE kind = leg.kind AND user_id IS NULL AND leg.user_id IS NULL
                       AND market_id = leg.market_id
                     UNION ALL
