@@ -3,6 +3,7 @@ create (and resolve) it through a dedicated creator account instead of the
 trading user's client."""
 
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 
 _clients: dict[str, AsyncClient] = {}
 CREATOR_EMAIL = "market-creator@test.io"
@@ -31,3 +32,14 @@ async def reset_creators() -> None:
     for c in _clients.values():
         await c.aclose()
     _clients.clear()
+
+
+async def same_minute(slug: str) -> None:
+    """Move a market's events into one clock minute. Candles are per minute,
+    and events posted either side of a tick would land in two of them."""
+    from app.db import engine
+
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE outbox_events SET created_at = date_trunc('minute', now()) "
+                 "WHERE aggregate = :a"), {"a": f"market:{slug}"})

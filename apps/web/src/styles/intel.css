@@ -257,11 +257,6 @@
   padding-top: 12px;
   border-top: 1px dashed var(--border);
 }
-.brief-meta {
-  font-size: 11.5px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
 
 /* empty state — one line + generate, no ceremony */
 .brief-empty {
