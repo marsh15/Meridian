@@ -153,17 +153,65 @@ async def post_entries(
         raise ValueError(
             f"ledger transaction {transaction_id} unbalanced: debits {debits} != credits {credits}"
         )
-    for e in entries:
-        acc = await account_id(
-            session, kind=e["kind"], user_id=e["user_id"], market_id=e["market_id"]
-        )
-        await session.execute(
-            text("INSERT INTO ledger_entries (transaction_id, account_id, direction, "
-                 "amount_cents, ref_type, market_id, memo) "
-                 "VALUES (:t, :a, :d, :amt, :ref, :m, :memo)"),
-            {"t": transaction_id, "a": acc, "d": e["direction"], "amt": e["amount_cents"],
-             "ref": e["ref_type"], "m": e["ref_market_id"], "memo": e["memo"]},
-        )
+    posted = await _insert_legs(session, transaction_id, entries)
+    if posted == 0:
+        # An account is used for the first time. Create what is missing in
+        # statements of their own: ON CONFLICT may wait for another
+        # transaction whose account only a later snapshot can see.
+        for e in entries:
+            await account_id(
+                session, kind=e["kind"], user_id=e["user_id"], market_id=e["market_id"])
+        posted = await _insert_legs(session, transaction_id, entries)
+    if posted != len(entries):
+        raise ValueError(f"ledger transaction {transaction_id}: posted {posted} legs, "
+                         f"expected {len(entries)}")
+
+
+async def _insert_legs(
+    session: AsyncSession, transaction_id: str, entries: list[Entry]
+) -> int:
+    """All legs in one round trip, in order, or none if an account is
+    missing. Accounts are matched branch by branch because IS NOT DISTINCT
+    FROM can't use the identity index."""
+    result = await session.execute(
+        text("""
+            WITH resolved AS (
+                SELECT leg.*, a.id AS account_id
+                FROM unnest(CAST(:kinds AS text[]), CAST(:users AS integer[]),
+                            CAST(:markets AS integer[]), CAST(:directions AS text[]),
+                            CAST(:amounts AS bigint[]), CAST(:refs AS text[]),
+                            CAST(:ref_markets AS integer[]), CAST(:memos AS text[]))
+                     WITH ORDINALITY AS leg(kind, user_id, market_id, direction, amount,
+                                            ref_type, ref_market_id, memo, ord)
+                CROSS JOIN LATERAL (
+                    SELECT id FROM ledger_accounts
+                    WHERE kind = leg.kind AND user_id = leg.user_id
+                      AND market_id IS NULL AND leg.market_id IS NULL
+                    UNION ALL
+                    SELECT id FROM ledger_accounts
+                    WHERE kind = leg.kind AND user_id IS NULL AND leg.user_id IS NULL
+                      AND market_id = leg.market_id
+                    UNION ALL
+                    SELECT id FROM ledger_accounts
+                    WHERE kind = leg.kind AND user_id IS NULL AND leg.user_id IS NULL
+                      AND market_id IS NULL AND leg.market_id IS NULL
+                ) a
+            )
+            INSERT INTO ledger_entries (transaction_id, account_id, direction,
+                                        amount_cents, ref_type, market_id, memo)
+            SELECT :tx, account_id, direction, amount, ref_type, ref_market_id, memo
+            FROM resolved WHERE (SELECT count(*) FROM resolved) = :legs ORDER BY ord
+        """),
+        {"tx": transaction_id, "legs": len(entries),
+         "kinds": [e["kind"] for e in entries], "users": [e["user_id"] for e in entries],
+         "markets": [e["market_id"] for e in entries],
+         "directions": [e["direction"] for e in entries],
+         "amounts": [e["amount_cents"] for e in entries],
+         "refs": [e["ref_type"] for e in entries],
+         "ref_markets": [e["ref_market_id"] for e in entries],
+         "memos": [e["memo"] for e in entries]},
+    )
+    return result.rowcount
 
 
 async def post_mint(session: AsyncSession, user_id: int, amount_cents: int, memo: str) -> None:

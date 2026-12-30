@@ -3,12 +3,13 @@ entries, the database refuses unbalanced journals, users.balance_cents
 tracks the user_cash account exactly, and the reconciliation endpoint
 proves all of it. Leaderboard and portfolio read from the journal."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
-from app.db import engine
+from app.db import SessionFactory, engine
 from app.ledger import (
     KIND_MARKET_ESCROW,
     KIND_SYSTEM,
@@ -331,3 +332,63 @@ async def test_migration_rebuilds_wiped_cost_basis(client, alice, bob, user_clie
         costs = dict((await conn.execute(text("SELECT side, cost_cents FROM positions"))).all())
         assert costs == {"yes": 9_500, "no": 3_000}
         assert await conn.run_sync(m0015.repair) == 0  # safe to run twice
+
+
+async def test_legs_post_in_one_statement_and_missing_accounts_are_created(client, alice, bob):
+    mid = (await _create_market(client))["slug"]
+    async with SessionFactory() as session:
+        mid = (await session.execute(
+            text("SELECT id FROM markets WHERE slug = :s"), {"s": mid})).scalar_one()
+        legs = [
+            Entry(KIND_USER_CASH, "debit", 7, user_id=bob["id"], ref_type="refund",
+                  ref_market_id=mid, memo="first"),
+            Entry(KIND_MARKET_ESCROW, "credit", 9, market_id=mid, ref_type="refund"),
+            Entry(KIND_USER_CASH, "debit", 5, user_id=alice["id"], ref_type="refund"),
+            Entry(KIND_USER_CASH, "debit", 1, user_id=bob["id"], ref_type="refund"),
+            Entry(KIND_SYSTEM, "credit", 4, ref_type="refund"),
+        ]
+        sent = []
+
+        def note(conn, cursor, statement, *_):
+            sent.append(statement)
+
+        event.listen(engine.sync_engine, "before_cursor_execute", note)
+        try:
+            await post_entries(session, "new-escrow", legs)
+            first, _ = len(sent), sent.clear()
+            await post_entries(session, "all-known", legs)
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", note)
+        assert len(sent) == 1 < first  # the escrow account didn't exist at first
+
+        for tx in ("new-escrow", "all-known"):
+            rows = (await session.execute(text(
+                "SELECT a.kind, a.user_id, a.market_id, e.direction, e.amount_cents, e.market_id, "
+                "e.memo FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id "
+                "WHERE e.transaction_id = :t ORDER BY e.id"), {"t": tx})).all()
+            assert [tuple(r) for r in rows] == [
+                (KIND_USER_CASH, bob["id"], None, "debit", 7, mid, "first"),
+                (KIND_MARKET_ESCROW, None, mid, "credit", 9, mid, None),
+                (KIND_USER_CASH, alice["id"], None, "debit", 5, None, None),
+                (KIND_USER_CASH, bob["id"], None, "debit", 1, None, None),
+                (KIND_SYSTEM, None, None, "credit", 4, None, None),
+            ]
+        await session.commit()  # the deferred balance check accepts both
+
+
+async def test_two_first_trades_share_one_new_account(client, alice):
+    """The second waits for the first one's account, then has to see it."""
+    slug = (await _create_market(client))["slug"]
+    async with SessionFactory() as one, SessionFactory() as two:
+        mid = (await one.execute(
+            text("SELECT id FROM markets WHERE slug = :s"), {"s": slug})).scalar_one()
+        legs = [Entry(KIND_MARKET_ESCROW, "debit", 3, market_id=mid, ref_type="mint"),
+                Entry(KIND_SYSTEM, "credit", 3, ref_type="mint")]
+        await post_entries(one, "one", legs)
+        waiting = asyncio.create_task(post_entries(two, "two", legs))
+        await asyncio.sleep(0.2)
+        assert not waiting.done()
+        await one.commit()
+        await asyncio.wait_for(waiting, timeout=5)
+        await two.commit()
+    assert await _ledger_balance(KIND_MARKET_ESCROW, market_id=mid) == 6
