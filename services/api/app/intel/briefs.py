@@ -8,12 +8,14 @@ name for provenance.
 
 import json
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.intel.grounding import UNTRUSTED_NOTE, clean_inline, settled_since, situation, valid_cite
 from app.intel.provider import LLMError, chat_json, structured_list
 from app.intel.rerank import rerank
 from app.intel.retrieval import RawSource, gather_sources
@@ -35,7 +37,7 @@ BRIEF_SYSTEM = (
     "(one per source you used), \"source_note\": str (one sentence on how "
     "trustworthy the sources are for this question)}. `citation` and `idx` "
     "are 1-based source numbers; use null when a claim is your reasoning, "
-    "not a source's."
+    "not a source's." + UNTRUSTED_NOTE
 )
 
 
@@ -106,6 +108,7 @@ async def generate_brief(market: Any) -> dict[str, Any]:
         else m["closes_at"]
     )
     user_prompt = (
+        f"{situation(m, datetime.now(UTC))}"
         f"Market: {m['question']}\n"
         f"Category: {m['category']}\n"
         f"Description: {m['description'] or '(none)'}\n"
@@ -129,10 +132,11 @@ async def generate_brief(market: Any) -> dict[str, Any]:
     # model output is untrusted: coerce idx defensively (anything that
     # isn't an int-like ≥1 is skipped) and clamp quality to the enum — a
     # capitalized "High" must 502-proof the pipeline, not 500 it
-    def _valid_quality(v: Any) -> str:
-        return v if isinstance(v, str) and v in ("high", "medium", "low") else "medium"
+    def _valid_quality(v: Any) -> str | None:
+        v = v.strip().lower() if isinstance(v, str) else None
+        return v if v in ("high", "medium", "low") else None
 
-    assessments: dict[int, str] = {}
+    assessments: dict[int, str | None] = {}
     for a in structured_list(data, "source_assessments"):
         if not isinstance(a, dict):
             continue
@@ -148,34 +152,34 @@ async def generate_brief(market: Any) -> dict[str, Any]:
             url=src.url,
             publisher=src.publisher,
             published_at=src.published_at.isoformat() if src.published_at else None,
-            quality=assessments.get(i, "medium"),
+            quality=assessments.get(i),
         )
         for i, (_score, src) in enumerate(ranked, start=1)
     ]
 
-    def _valid_cite(value: Any) -> int | None:
-        """Accept only in-range 1-based indexes; anything else is 'no source'."""
-        return value if type(value) is int and 1 <= value <= len(sources) else None
+    def _prose(value: Any, cap: int) -> str:
+        return clean_inline(str(value or ""), len(sources))[:cap]
 
     def _point(item: Any) -> CasePoint | None:
         if not isinstance(item, dict) or not item.get("claim"):
             return None
-        return CasePoint(claim=str(item["claim"])[:400], citation=_valid_cite(item.get("citation")))
+        return CasePoint(claim=_prose(item["claim"], 400),
+                         citation=valid_cite(item.get("citation"), len(sources)))
 
     summary = data.get("summary")
     if not isinstance(summary, str) or not summary.strip():
         raise LLMError("model returned an empty or invalid summary")
     brief = Brief(
-        headline=str(data.get("headline", view["question"]))[:200],
-        summary=summary[:1200],
+        headline=_prose(data.get("headline") or view["question"], 200),
+        summary=_prose(summary, 1200),
         bullish=[p for p in (_point(x) for x in structured_list(data, "bullish")) if p][:4],
         bearish=[p for p in (_point(x) for x in structured_list(data, "bearish")) if p][:4],
         catalysts=[
-            Catalyst(what=str(c.get("what", ""))[:300], when_hint=str(c.get("when_hint", ""))[:80],
-                     citation=_valid_cite(c.get("citation")))
+            Catalyst(what=_prose(c["what"], 300), when_hint=_prose(c.get("when_hint"), 80),
+                     citation=valid_cite(c.get("citation"), len(sources)))
             for c in structured_list(data, "catalysts") if isinstance(c, dict) and c.get("what")
         ][:4],
-        source_note=str(data.get("source_note", ""))[:300],
+        source_note=_prose(data.get("source_note"), 300),
         sources=sources,
     )
     payload = brief.model_dump(by_alias=True)
@@ -187,11 +191,12 @@ async def generate_brief(market: Any) -> dict[str, Any]:
         )
         await session.commit()
     log.info("brief generated for market %s (%d sources)", m["slug"], len(sources))
-    return payload
+    return {**payload, "model": settings.llm_model}
 
 
 async def load_fresh_brief(session: AsyncSession, market_id: int) -> dict[str, Any] | None:
-    """Newest brief younger than the cache window, with generatedAt added."""
+    """Newest brief younger than the cache window, with generatedAt added.
+    One written before the market settled is stale whatever its age."""
     from datetime import timedelta
 
     row = (
@@ -203,7 +208,7 @@ async def load_fresh_brief(session: AsyncSession, market_id: int) -> dict[str, A
             {"m": market_id, "age": timedelta(hours=settings.intel_cache_hours)},
         )
     ).first()
-    if row is None:
+    if row is None or await settled_since(session, market_id, row.created_at):
         return None
     payload = dict(row.payload)
     payload["generatedAt"] = row.created_at.isoformat()

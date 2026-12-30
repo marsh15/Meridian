@@ -1,15 +1,17 @@
 import {
   BriefPageSchema,
   CandlesSchema,
+  CategoriesSchema,
   CreateMarketResponseSchema,
   ExplanationPageSchema,
   HistoryPageSchema,
   IntelStatusSchema,
   LeaderboardEntrySchema,
-  MarketCardSchema,
+  MarketsPageSchema,
   MarketDetailSchema,
   OrderResponseSchema,
   PortfolioSchema,
+  ProfilePositionsPageSchema,
   ResolveResponseSchema,
   TradesPageSchema,
   UserProfilePageSchema,
@@ -30,20 +32,56 @@ export class ApiError extends Error {
   }
 }
 
+/* The request never got an answer: offline, or the server is unreachable. */
+export const isNetworkError = (err: unknown): boolean =>
+  err instanceof ApiError && err.status === 0;
+
+export const isNotFound = (err: unknown): boolean =>
+  err instanceof ApiError && err.status === 404;
+
+/* A free-tier host sleeps when idle and takes up to a minute to wake, so
+   queries ride out network errors and 5xx (~1+2+4+8+8 s). Asking again
+   can't change a 4xx or an answer that failed to parse. */
+export const shouldRetry = (failures: number, err: unknown): boolean =>
+  failures < 5 && (isNetworkError(err) || (err instanceof ApiError && err.status >= 500));
+
+/* A signed-in call came back 401: the session ended server-side. AuthContext
+   listens, so every screen reacts the same way. */
+export const SESSION_EXPIRED_EVENT = "meridian:session-expired";
+
+function fallbackMessage(status: number): string {
+  if (status === 429) return "Too many requests. Wait a moment and try again.";
+  if (status >= 500) return "The exchange had a problem answering. Try again in a moment.";
+  return "That request didn't go through. Try again.";
+}
+
 async function req<T>(
   path: string,
   parse: (raw: unknown) => T,
   opts: RequestInit = {},
 ): Promise<T> {
   const { headers, ...rest } = opts;
-  const res = await fetch(path, {
-    credentials: "same-origin",
-    ...rest,
-    headers: { "Content-Type": "application/json", ...headers },
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      credentials: "same-origin",
+      ...rest,
+      headers: { "Content-Type": "application/json", ...headers },
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new ApiError(0, "Can't reach the exchange. Check your connection and try again.");
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new ApiError(res.status, (data as { error?: string }).error || "Request failed");
+    // a wrong password is not an expired session
+    if (res.status === 401 && !path.startsWith("/api/auth/") && typeof window !== "undefined") {
+      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+    }
+    throw new ApiError(
+      res.status,
+      (data as { error?: string }).error || fallbackMessage(res.status),
+    );
   }
   return parse(data);
 }
@@ -63,10 +101,15 @@ export const api = {
   resetAccount: () =>
     req("/api/account/reset", (raw) => me(raw), { method: "POST" }),
 
-  markets: () =>
-    req("/api/markets", (raw) => ({
-      markets: MarketCardSchema.array().parse((raw as { markets: unknown[] }).markets),
-    })),
+  /* the newest page of markets — what the tape, palette and grid start from */
+  markets: () => req("/api/markets", (raw) => MarketsPageSchema.parse(raw)),
+  searchMarkets: (f: { category?: string; q?: string; cursor?: string }) => {
+    const params = new URLSearchParams(
+      Object.entries(f).filter((e): e is [string, string] => !!e[1]),
+    );
+    return req(`/api/markets?${params}`, (raw) => MarketsPageSchema.parse(raw));
+  },
+  categories: () => req("/api/categories", (raw) => CategoriesSchema.parse(raw)),
   market: (slug: string) =>
     req(`/api/markets/${slug}`, (raw) => ({
       market: MarketDetailSchema.parse((raw as { market: unknown }).market),
@@ -99,10 +142,13 @@ export const api = {
     }),
   intelStatus: () =>
     req("/api/intel/status", (raw) => IntelStatusSchema.parse(raw)),
+  // POST: generating costs model quota, so it must be a deliberate action
+  // (a cached result comes back without charging)
   explainMove: (slug: string, range: string) =>
     req(
-      `/api/markets/${slug}/explain?range=${range}`,
+      `/api/markets/${slug}/explain?range=${encodeURIComponent(range)}`,
       (raw) => ExplanationPageSchema.parse(raw),
+      { method: "POST" },
     ),
   leaderboard: (limit = 20) =>
     req(`/api/leaderboard?limit=${limit}`, (raw) => ({
@@ -111,6 +157,12 @@ export const api = {
       ),
     })),
   portfolio: () => req("/api/portfolio", (raw) => PortfolioSchema.parse(raw)),
+  userProfileById: (id: string) =>
+    req(`/api/users/id/${encodeURIComponent(id)}`, (raw) => UserProfilePageSchema.parse(raw)),
+  userPositions: (id: number, cursor: string) =>
+    req(`/api/users/id/${id}/positions?cursor=${encodeURIComponent(cursor)}`, (raw) =>
+      ProfilePositionsPageSchema.parse(raw),
+    ),
   userProfile: (name: string) =>
     req(`/api/users/${encodeURIComponent(name)}`, (raw) => UserProfilePageSchema.parse(raw)),
   createMarket: (body: object): Promise<CreateMarketResponse> =>
@@ -128,5 +180,14 @@ export const api = {
     req(`/api/markets/${slug}/resolve`, (raw) => ResolveResponseSchema.parse(raw), {
       method: "POST",
       body: JSON.stringify({ outcome }),
+    }),
+  reportMarket: (slug: string, body: object) =>
+    req(`/api/markets/${slug}/report`, () => ({ ok: true }), {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  cancel: (slug: string): Promise<ResolveResponse> =>
+    req(`/api/markets/${slug}/cancel`, (raw) => ResolveResponseSchema.parse(raw), {
+      method: "POST",
     }),
 };

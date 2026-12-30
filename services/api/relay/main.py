@@ -28,8 +28,12 @@ BATCH = 200
 IDLE_SLEEP = 0.25
 LAG_INTERVAL = 2.0
 PURGE_INTERVAL = 600.0
+STANDBY_SLEEP = 1.0
 
-_MARKET_EVENTS = {"MarketCreated", "MarketResolved", "MarketClosed"}
+# pg advisory lock key: whoever holds it is the one publishing relay
+LEADER_LOCK = 742391
+
+_MARKET_EVENTS = {"MarketCreated", "MarketResolved", "MarketClosed", "MarketCancelled"}
 
 # outbox lag, refreshed by the pump loop and read by the gauge at collection
 lag_state: dict[str, float] = {"pending": 0, "oldest_age_s": 0.0}
@@ -115,14 +119,30 @@ class Producer(Protocol):
     ) -> Any: ...
 
 
-async def relay_once(producer: Producer, session: AsyncSession) -> int:
-    """One cycle: claim unpublished rows, publish each in outbox-id order,
-    mark them published, commit. Returns the number of events published.
+async def relay_once(producer: Producer, session: AsyncSession) -> int | None:
+    """One cycle: take leadership, claim unpublished rows, publish each in
+    outbox-id order, mark them published, commit. Returns the number of
+    events published, or None when another relay is the leader.
+
+    Per-market order needs exactly ONE relay publishing: SKIP LOCKED alone
+    would let a second instance claim the next batch while the first is
+    still sending, so a market spanning both could see its events reordered.
+    Leadership is a transaction-scoped advisory lock taken in the same
+    transaction as the claim. It therefore cannot outlive the row locks or
+    be lost separately from them: if this connection dies, both go at once,
+    a standby takes over from the first unmarked row, and the overlap is
+    duplicates (which consumers drop), never reordering.
+
     Unroutable event types are quarantined to the DLQ and marked — left in
     the outbox they would sit at the head of the claim order forever and
     wedge every batch behind them."""
     published = 0
     async with session.begin():
+        leader = (await session.execute(
+            text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": LEADER_LOCK}
+        )).scalar_one()
+        if not leader:
+            return None
         rows = await claim_batch(session)
         for row in rows:
             topic = topic_for(row["event_type"])
@@ -157,19 +177,6 @@ async def relay_once(producer: Producer, session: AsyncSession) -> int:
 
 async def main() -> None:
     setup_telemetry(service_name="meridian-relay")
-    # Per-market ordering is only guaranteed with ONE relay publishing:
-    # SKIP LOCKED lets a second instance claim the next batch while the
-    # first is still publishing, so a market spanning both batches can see
-    # its events land out of order. The advisory lock is the lease that
-    # keeps a single leader; a crashed relay's session releases it.
-    import asyncpg
-
-    lease = await asyncpg.connect(settings.asyncpg_dsn)
-    leader = await lease.fetchval("SELECT pg_try_advisory_lock($1)", 742391)
-    if not leader:
-        log.error("another relay holds the leadership lease (pg advisory lock 742391) — "
-                  "per-market ordering requires exactly one relay; exiting")
-        return
     producer = AIOKafkaProducer(
         bootstrap_servers=settings.kafka_bootstrap_servers,
         acks="all",  # a marked row is guaranteed replicated by the broker
@@ -182,13 +189,21 @@ async def main() -> None:
     last_lag = 0.0
     last_purge = 0.0
     backoff = 1.0
+    leading: bool | None = None
     try:
         while True:
             try:
                 async with SessionFactory() as session:
                     n = await relay_once(producer, session)
-                total += n
                 backoff = 1.0
+                if leading != (n is not None):
+                    leading = n is not None
+                    log.info("relay is %s", "leading" if leading else
+                             "on standby: another relay is publishing")
+                if n is None:
+                    await asyncio.sleep(STANDBY_SLEEP)
+                    continue
+                total += n
                 if monotonic() - last_lag >= LAG_INTERVAL:
                     await measure_lag()
                     last_lag = monotonic()
@@ -208,5 +223,4 @@ async def main() -> None:
                 backoff = min(backoff * 2, 30.0)
     finally:
         await producer.stop()
-        await lease.close()
         log.info("relay stopped after publishing %d events", total)

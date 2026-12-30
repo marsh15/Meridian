@@ -29,15 +29,41 @@ export const MarketSummarySchema = z.object({
   volumeCents: z.number(),
   traders: z.number(),
   creatorName: z.string().nullable(),
+  creatorId: z.number().nullable().optional(),
+  /* open/closed markets: when the lifecycle sweep cancels and refunds the
+     market if it is still unresolved (docs/market-lifecycle.md) */
+  autoCancelAt: z.string().nullable().optional(),
 });
 
-export const MarketCardSchema = MarketSummarySchema.extend({
+/* list shape: the long texts load with the market page, not with every card */
+export const MarketCardSchema = MarketSummarySchema.omit({
+  description: true,
+  resolution: true,
+}).extend({
   history: z.array(z.number()), // flat price list — sparkline fuel
+});
+
+export const MarketsPageSchema = z.object({
+  markets: z.array(MarketCardSchema),
+  nextCursor: z.string().nullable(),
+});
+
+export const CategorySummarySchema = z.object({
+  name: z.string(),
+  count: z.number(),
+  volumeCents: z.number(),
+  traders: z.number(),
+  top: z.array(MarketCardSchema), // biggest markets by volume
+});
+
+export const CategoriesSchema = z.object({
+  categories: z.array(CategorySummarySchema),
 });
 
 export const TradeSchema = z.object({
   id: z.number(),
   trader: z.string(),
+  traderId: z.number().optional(), // profile link
   side: z.string(),
   action: z.string(),
   shares: z.number(),
@@ -48,6 +74,7 @@ export const TradeSchema = z.object({
 
 export const HolderSchema = z.object({
   trader: z.string(),
+  traderId: z.number().optional(),
   side: z.string(),
   shares: z.number(),
 });
@@ -96,7 +123,7 @@ export const CandleSchema = z.object({
 // sharp candle-to-candle moves
 export const MarkerSchema = z.object({
   t: z.number(),
-  kind: z.enum(["open", "close", "resolved", "trade-large", "move"]),
+  kind: z.enum(["open", "close", "resolved", "cancelled", "trade-large", "move"]),
   dir: z.enum(["up", "down"]).optional(),
 });
 
@@ -115,7 +142,7 @@ export const IntelSourceSchema = z.object({
   url: z.string(),
   publisher: z.string(),
   publishedAt: z.string().nullable().optional(),
-  quality: z.enum(["high", "medium", "low"]).default("medium"),
+  quality: z.enum(["high", "medium", "low"]).nullable().default(null), // the model's opinion
 });
 
 export const CasePointSchema = z.object({
@@ -147,6 +174,7 @@ export const DriverSchema = z.object({
   kind: z.enum(["trade_flow", "news", "lifecycle", "liquidity", "other"]),
   weight: z.number(),
   evidence: z.string(),
+  citation: z.number().nullable().optional(),
 });
 
 export const ExplanationSchema = z.object({
@@ -155,6 +183,16 @@ export const ExplanationSchema = z.object({
   confidence: z.enum(["low", "medium", "high"]),
   range: z.string(),
   window: z.object({ from: z.string(), to: z.string() }),
+  /* computed by the exchange, not the model (absent on older artifacts) */
+  facts: z
+    .object({
+      startPrice: z.number().nullable(),
+      endPrice: z.number().nullable(),
+      trades: z.number(),
+      yesBoughtCents: z.number(),
+      yesSoldCents: z.number(),
+    })
+    .optional(),
   sources: z.array(
     z.object({
       idx: z.number(),
@@ -165,6 +203,7 @@ export const ExplanationSchema = z.object({
     }),
   ),
   generatedAt: z.string().optional(),
+  model: z.string().optional(),
 });
 
 /* GET /api/intel/status: whether the LLM behind briefs/explanations is set up */
@@ -205,12 +244,30 @@ export const PortfolioSchema = z.object({
 });
 
 export const UserProfileSchema = z.object({
+  id: z.number(),
   displayName: z.string(),
   joinedAt: z.string(),
   cashCents: z.number(),
   realizedPnlCents: z.number(),
   volumeCents: z.number(),
   tradesCount: z.number(),
+});
+
+export const ProfilePositionSchema = z.object({
+  slug: z.string(),
+  question: z.string(),
+  ticker: z.string(),
+  side: z.string(),
+  shares: z.number(),
+  costCents: z.number(),
+  priceCents: z.number(),
+  valueCents: z.number(),
+  status: z.string(),
+});
+
+export const ProfilePositionsPageSchema = z.object({
+  positions: z.array(ProfilePositionSchema),
+  nextCursor: z.string().nullable(),
 });
 
 export const UserProfilePageSchema = z.object({
@@ -228,19 +285,8 @@ export const UserProfilePageSchema = z.object({
       at: z.string(),
     }),
   ),
-  positions: z.array(
-    z.object({
-      slug: z.string(),
-      question: z.string(),
-      ticker: z.string(),
-      side: z.string(),
-      shares: z.number(),
-      costCents: z.number(),
-      priceCents: z.number(),
-      valueCents: z.number(),
-      status: z.string(),
-    }),
-  ),
+  positions: z.array(ProfilePositionSchema), // first page
+  positionsNextCursor: z.string().nullable(),
 });
 
 export const TickSchema = z.object({
@@ -250,6 +296,8 @@ export const TickSchema = z.object({
   price: z.number(),
   status: z.string(),
   outcome: z.string().nullable(),
+  /* the operator just took this market off the site */
+  hidden: z.boolean().optional(),
 });
 
 // ------------------------------ write paths ---------------------------------
@@ -285,6 +333,8 @@ export const ResolveResponseSchema = z.object({
 
 export type User = z.infer<typeof UserSchema>;
 export type MarketSummary = z.infer<typeof MarketSummarySchema>;
+export type MarketsPage = z.infer<typeof MarketsPageSchema>;
+export type CategorySummary = z.infer<typeof CategorySummarySchema>;
 export type MarketCardData = z.infer<typeof MarketCardSchema>;
 export type MarketDetail = z.infer<typeof MarketDetailSchema>;
 export type Tick = z.infer<typeof TickSchema>;

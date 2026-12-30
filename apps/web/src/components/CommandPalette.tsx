@@ -2,10 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
-import { api } from "@/lib/api";
 import { useAuth } from "@/auth/AuthContext";
 import { useHotkeys } from "@/hooks/useHotkeys";
+import { useToast } from "@/components/Toast";
+import { useMarketSearch } from "@/hooks/useMarketSearch";
 import { useModalLifecycle } from "@/hooks/useModalLifecycle";
 import type { MarketCardData } from "@meridian/contracts";
 
@@ -49,10 +49,7 @@ export default function CommandPalette() {
 
   /* ⌘K from anywhere — but never stack on a dialog that already owns the screen */
   useHotkeys({
-    "mod+k": () => {
-      if (document.querySelector('[role="dialog"]')) return;
-      setOpen(true);
-    },
+    "mod+k": () => setOpen(true),
   });
 
   /* the Header's Search button dispatches this */
@@ -71,15 +68,15 @@ export default function CommandPalette() {
 function PaletteBody({ onClose }: { onClose: () => void }) {
   const router = useRouter();
   const { user, logout, openAuth } = useAuth();
-  const { closing, close, dialogRef } = useModalLifecycle(onClose);
+  const showToast = useToast();
+  const { closing, close, dialogRef, overlayProps } = useModalLifecycle(onClose);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   /* same cache key as the home grid — opening the palette refreshes prices */
-  const { data, isLoading } = useQuery({ queryKey: ["markets"], queryFn: api.markets });
-  const markets = data?.markets;
+  const { markets, isLoading, isError, refetch } = useMarketSearch(query);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -93,13 +90,12 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
     const q = query.trim().toLowerCase();
     const tokens = q ? q.split(/\s+/) : [];
 
-    /* the create-market modal is local state on the home page, so "New market"
-       routes there rather than dispatching an event nobody listens for */
+    /* the create-market form lives on the home page; ?new=1 opens it there */
     const commands: PaletteItem[] = [
       { id: "cmd-portfolio", kind: "command", label: "Portfolio", right: "Page", path: "/portfolio" },
       { id: "cmd-leaderboard", kind: "command", label: "Leaderboard", right: "Page", path: "/leaderboard" },
       { id: "cmd-categories", kind: "command", label: "Categories", right: "Page", path: "/categories" },
-      { id: "cmd-new-market", kind: "command", label: "New market", right: "Page", path: "/" },
+      { id: "cmd-new-market", kind: "command", label: "New market", right: "Create", path: "/?new=1" },
       user
         ? { id: "cmd-sign-out", kind: "command", label: "Sign out", right: "Account", action: "sign-out" }
         : { id: "cmd-sign-in", kind: "command", label: "Sign in", right: "Account", action: "sign-in" },
@@ -112,11 +108,6 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
 
     if (markets) {
       const hits = markets
-        .filter((m) => {
-          if (!tokens.length) return true;
-          const hay = `${m.question} ${m.ticker} ${m.category}`.toLowerCase();
-          return tokens.every((t) => hay.includes(t));
-        })
         .map((m) => ({ m, score: rank(m, q) }))
         .sort((a, b) => a.score - b.score || b.m.volumeCents - a.m.volumeCents)
         .slice(0, MAX_MARKET_RESULTS);
@@ -128,8 +119,12 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
           kind: "market",
           label: m.question,
           ticker: m.ticker,
-          right: resolved ? `Resolved ${m.outcome === "yes" ? "YES" : "NO"}` : `${m.price}¢`,
-          priceClass: !resolved,
+          right: resolved
+            ? `Resolved ${m.outcome === "yes" ? "YES" : "NO"}`
+            : m.status === "cancelled"
+              ? "Cancelled"
+              : `${m.price}¢`,
+          priceClass: !resolved && m.status !== "cancelled",
           path: `/market/${m.slug}`,
         });
       }
@@ -150,7 +145,8 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
 
   function runItem(it: PaletteItem) {
     close();
-    if (it.action === "sign-out") logout().catch(() => {});
+    if (it.action === "sign-out")
+      logout().catch(() => showToast("Couldn't sign you out. Check your connection and try again.", true));
     else if (it.action === "sign-in") openAuth("login");
     else if (it.path) router.push(it.path);
   }
@@ -183,11 +179,10 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
   return (
     <div
       className={`modal-overlay palette-overlay ${closing ? "closing" : ""}`}
-      onClick={close}
+      {...overlayProps}
     >
       <div
         className="modal card palette"
-        onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
@@ -208,6 +203,7 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
             aria-label="Search markets and commands"
             placeholder='Search markets — or jump to Portfolio, Leaderboard…'
             autoComplete="off"
+            maxLength={100}
             spellCheck={false}
           />
           <span className="palette-kbd" aria-hidden="true">
@@ -246,12 +242,21 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
             </div>
           )}
 
-          {!isLoading && items.length === 0 && (
+          {!isLoading && !isError && items.length === 0 && (
             <div className="palette-empty">
               No matches for <b>“{query.trim()}”</b> — try a ticker or category.
             </div>
           )}
         </div>
+
+        {isError && (
+          <div className="palette-empty" role="alert">
+            Couldn&apos;t load markets.{" "}
+            <button className="btn-mini" onClick={() => void refetch()}>
+              Try again
+            </button>
+          </div>
+        )}
 
         <div className="palette-foot" aria-hidden="true">
           <span>

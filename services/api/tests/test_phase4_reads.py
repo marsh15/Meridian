@@ -40,7 +40,6 @@ async def test_candles_bucket_prices_and_volume(client, alice):
 
     # opening row + 2 trades → at least 2 buckets; volume sums to $15
     candles = body["candles"]
-    assert len(candles) >= 1
     assert sum(c["v"] for c in candles) == 1_500
     first = candles[0]
     assert {"t", "o", "h", "l", "c", "v"} == set(first.keys())
@@ -81,7 +80,7 @@ async def test_user_profile_shape_and_lookup(client, alice, bob, user_client):
     assert u["displayName"] == "Alice"
     assert u["tradesCount"] == 1
     assert u["cashCents"] == 100_000 - 2_000
-    assert u["realizedPnlCents"] == -2_000
+    assert u["realizedPnlCents"] == 0
     assert u["volumeCents"] == 2_000
     assert u["joinedAt"]
 

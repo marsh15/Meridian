@@ -1,6 +1,8 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from app.config import Settings
 from tests.helpers import creator_post
 
@@ -49,6 +51,7 @@ async def test_shared_listener_receives_trade_after_snapshot(client, alice):
     stream = _tick_stream(slug)
     try:
         assert '"price":50' in await asyncio.wait_for(anext(stream), timeout=10)
+        assert "event: ping" in await asyncio.wait_for(anext(stream), timeout=10)
         order = await client.post(f"/api/markets/{slug}/orders", json={
             "side": "yes", "action": "buy", "dollarsCents": 5000,
         })
@@ -112,12 +115,75 @@ async def test_undeliverable_resolution_is_still_503(client, alice, monkeypatch)
     monkeypatch.setattr(tc, "request_resolution", broken)
     r = await creator_post(f"/api/markets/{slug}/resolve", json={"outcome": "yes"})
     assert r.status_code == 503
+    assert r.json() == {"error": "Settlement unavailable. Please retry shortly."}
+
+
+async def test_an_unreachable_temporal_is_503_and_the_worker_keeps_trying(
+        client, alice, monkeypatch):
+    """The real SDK against a closed port: it raises a plain RuntimeError."""
+    import socket
+
+    import app.temporal_client as tc
+    import worker.__main__ as worker
+    from app.config import settings
+
+    slug = await _creator_market("Will an unreachable Temporal be reported cleanly?")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        closed = f"127.0.0.1:{s.getsockname()[1]}"
+    monkeypatch.setattr(settings, "settlement_mode", "temporal")
+    monkeypatch.setattr(settings, "temporal_address", closed)
+    monkeypatch.setattr(tc, "_client", None)
+    r = await creator_post(f"/api/markets/{slug}/resolve", json={"outcome": "yes"})
+    assert r.status_code == 503
+    assert r.json() == {"error": "Settlement unavailable. Please retry shortly."}
+
+    class Enough(Exception):
+        pass
+
+    waits = []
+
+    async def no_wait(seconds):
+        waits.append(seconds)
+        if len(waits) == 2:
+            raise Enough  # two tries show that it retries
+
+    monkeypatch.setattr(worker.asyncio, "sleep", no_wait)
+    with pytest.raises(Enough):
+        await worker.connect()
+
+
+async def test_resolving_a_market_an_operator_just_hid_is_404(client, alice, monkeypatch):
+    import app.temporal_client as tc
+    from app import market_lifecycle
+    from app.config import settings
+
+    settle = market_lifecycle.settle_market
+
+    async def settle_then_hide(market_id, outcome):
+        out = await settle(market_id, outcome)
+        await market_lifecycle.hide_market(market_id)
+        return out
+
+    monkeypatch.setattr(market_lifecycle, "settle_market", settle_then_hide)
+    slug = await _creator_market("Will this be hidden while it is settling?")
+    r = await creator_post(f"/api/markets/{slug}/resolve", json={"outcome": "yes"})
+    assert (r.status_code, r.json()) == (404, {"error": "Market not found."})
+
+    async def hide_then_pending(market, outcome):
+        await market_lifecycle.hide_market(market["id"])
+        raise tc.SettlementPending("still finishing")
+
+    monkeypatch.setattr(settings, "settlement_mode", "temporal")
+    monkeypatch.setattr(tc, "request_resolution", hide_then_pending)
+    slug = await _creator_market("Will this be hidden while the worker is slow?")
+    r = await creator_post(f"/api/markets/{slug}/resolve", json={"outcome": "yes"})
+    assert (r.status_code, r.json()) == (404, {"error": "Market not found."})
 
 
 async def test_confirm_timeout_raises_pending(client, alice, monkeypatch):
     """request_resolution itself: signal delivered, market never flips within
     the window → SettlementPending (not SettlementUnavailable)."""
-    import pytest
     from sqlalchemy import text
 
     import app.temporal_client as tc

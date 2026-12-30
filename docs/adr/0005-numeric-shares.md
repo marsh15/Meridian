@@ -20,8 +20,16 @@ kind of defect reviewers spot and the kind that compounds silently.
 - The LMSR engine computes in floats internally (exp/log); the math is
   smooth and the errors are bounded, but every value crossing the DB
   boundary is quantized to 10 decimal places.
-- One deliberate rounding point per fill: dollar amounts are rounded to
-  whole cents at fill time; share quantities are truncated to 10 dp.
+- Truncate share quantities to 10 decimal places. For sells, credit only
+  whole cents of the computed proceeds. Reject voluntary sales below one
+  cent. A full sale immediately after a buy can return one cent less
+  than the original cost because shares and proceeds are truncated.
+- Reset uses the same rule on each position in sequence. A residual
+  position worth less than one cent clears for zero without a cash entry.
+  If any holding has reached its closing time or is marked closed, reject
+  the entire reset until settlement. After liquidation, mint or burn only
+  the difference needed to restore starting cash. This adjustment does
+  not change realized trading P&L.
 
 ## Consequences
 

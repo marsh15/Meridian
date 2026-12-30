@@ -11,13 +11,19 @@
 // the bulk setup, which needs AUTH_REQUESTS_PER_MINUTE raised on the API
 // under test (40 signups from one IP):
 //   AUTH_REQUESTS_PER_MINUTE=600 uv run uvicorn app.main:app --port 8394
+// Leaderboard and candles?range=all share a per-IP budget
+// (AGGREGATE_READS_PER_MINUTE); raise that too, since every k6 reader has the
+// same IP. HOT=<slug> sends half the orders to one market, which is the case
+// that queues on a row lock. Recorded results: docs/performance.md.
 
 import http from "k6/http";
 import { check, sleep } from "k6";
 
 const BASE = __ENV.BASE || "http://localhost:8393";
 const USERS = Number(__ENV.USERS || 40);
+const READERS = Number(__ENV.READERS || 8);
 const DURATION = __ENV.DURATION || "45s";
+const HOT = __ENV.HOT || "";
 
 export const options = {
   scenarios: {
@@ -30,7 +36,7 @@ export const options = {
     readers: {
       executor: "constant-vus",
       exec: "read",
-      vus: 8,
+      vus: READERS,
       duration: DURATION,
       startTime: "0s",
     },
@@ -42,7 +48,14 @@ export const options = {
     // p50/p95 (lock→commit) live on the Grafana order-pipeline dashboard
     "http_req_duration{name:order}": ["p(95)<3000"],
     "http_req_duration{name:markets-list}": ["p(95)<250"],
+    // listed so each endpoint gets its own line in the summary
+    "http_req_duration{name:market-detail}": ["p(95)<1000"],
+    "http_req_duration{name:candles}": ["p(95)<1000"],
+    "http_req_duration{name:candles-all}": ["p(95)<1500"],
+    "http_req_duration{name:categories}": ["p(95)<1000"],
+    "http_req_duration{name:leaderboard}": ["p(95)<1000"],
   },
+  summaryTrendStats: ["med", "p(95)", "p(99)", "max"],
 };
 
 export function setup() {
@@ -73,7 +86,10 @@ export function setup() {
 
 export function trade(data) {
   const cookie = data.users[(__VU - 1) % data.users.length];
-  const slug = data.markets[Math.floor(Math.random() * data.markets.length)];
+  const slug =
+    HOT && Math.random() < 0.5
+      ? HOT
+      : data.markets[Math.floor(Math.random() * data.markets.length)];
   const side = Math.random() < 0.5 ? "yes" : "no";
   const amount = 200 + Math.floor(Math.random() * 600);
 
@@ -101,5 +117,12 @@ export function read(data) {
   http.get(`${BASE}/api/markets/${slug}/candles?range=1d`, {
     tags: { name: "candles" },
   });
+  // the heavier pages are opened less often than they are linked from
+  if (__ITER % 4 === 0) {
+    const chart = HOT || slug;
+    http.get(`${BASE}/api/markets/${chart}/candles?range=all`, { tags: { name: "candles-all" } });
+    http.get(`${BASE}/api/categories`, { tags: { name: "categories" } });
+    http.get(`${BASE}/api/leaderboard`, { tags: { name: "leaderboard" } });
+  }
   sleep(0.1);
 }

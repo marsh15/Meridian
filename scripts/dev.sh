@@ -34,7 +34,7 @@ trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
 echo "==> api  http://127.0.0.1:8393  (docs at /docs)"
-(cd services/api && OTLP_ENDPOINT=http://localhost:4319 exec uv run uvicorn app.main:app --reload --port 8393) &
+(cd services/api && OTLP_ENDPOINT=http://localhost:4319 EXPOSE_API_DOCS=true exec uv run uvicorn app.main:app --no-proxy-headers --reload --port 8393) &
 pids+=($!)
 
 # MERIDIAN_WEB=prod serves a production build (next build && next start)
@@ -44,7 +44,7 @@ if [ "${MERIDIAN_WEB:-dev}" = "prod" ]; then
   echo "==> building web (production)"
   (cd apps/web && pnpm build)
   echo "==> web  http://localhost:3001  (next start)"
-  (cd apps/web && exec pnpm start --port 3001) &
+  (cd apps/web && exec pnpm start --hostname 127.0.0.1 --port 3001) &
 else
   echo "==> web  http://localhost:3001"
   (cd apps/web && exec pnpm dev) &

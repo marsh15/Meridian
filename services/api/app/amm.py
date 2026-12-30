@@ -85,3 +85,11 @@ def proceeds_for_shares(
         else cost(q_yes, _f(q_no) - _f(shares))
     )
     return q(c0 - c1)
+
+
+def sell_cents(
+    q_yes: Decimal | float, q_no: Decimal | float, side: str, shares: Decimal | float
+) -> int:
+    """Only credit whole cents, including when a reset liquidates a position."""
+    proceeds = proceeds_for_shares(q_yes, q_no, side, shares)
+    return int((proceeds * 100).to_integral_value(rounding=ROUND_DOWN))

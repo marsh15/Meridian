@@ -85,3 +85,13 @@ markets on first boot.
   `MarketClosed`.
 - Adding lifecycle steps (dispute window, oracle fetch, staged
   payouts) is now a workflow edit, not a new background process.
+- Amended 2026-12-22: markets can end `cancelled` as well as `resolved`.
+  `cancel_market` refunds cost basis; the creator can void an ambiguous
+  market, and a sweep in the API process cancels markets unresolved
+  `MARKET_ABANDON_AFTER_DAYS` after close. The same sweep closes due
+  markets in inline mode, which had no closer before (the status was
+  only derived from the clock and no `MarketClosed` event was written).
+  Abandonment is handled outside the workflow so it works without a
+  worker; settlement refuses a cancelled market, so a parked workflow
+  that is later signalled fails fast instead of paying out.
+  See [market-lifecycle.md](../market-lifecycle.md).

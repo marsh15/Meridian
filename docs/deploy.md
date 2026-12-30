@@ -10,8 +10,8 @@ are available; the local-verification recipe below proves it.
 
 What this profile deliberately excludes: Kafka, the relay/consumers, and
 Temporal. `SETTLEMENT_MODE=inline` runs settlement in-request (identical
-code path to the worker, ADR 0008), and SSE uses per-client Postgres
-LISTEN, which is correct for exactly one API process. Redis is optional:
+code path to the worker, ADR 0008), and live prices use one
+Postgres LISTEN connection, shared by every client. Redis is optional:
 with `REDIS_URL=""` rate limits use per-process counters, the markets
 cache is bypassed, and streaming uses Postgres. Scale-out notes at the end.
 
@@ -25,11 +25,26 @@ pre-deploy hooks, so migrations are applied from your machine
 In order:
 
 1. GitHub: push the repo; Render deploys from it (`render.yaml` is the
-   Blueprint at the repo root).
+   Blueprint at the repo root), and only once every CI check on the commit
+   has passed (`autoDeployTrigger: checksPass`). A service created by hand
+   does not read the Blueprint: set Settings → Build & Deploy → Auto-Deploy
+   to "After CI Checks Pass" there.
+   The half-hourly site monitor reports on the newest `main` commit too, so
+   a failing monitor run (the site is down, or the live release has no
+   `/api/status` yet) can hold a good release back. If `release gate` is
+   green, deploy it by hand: Manual Deploy → Deploy latest commit.
 2. Aiven: create a free PostgreSQL service (PG 16) and copy the service
    URI. It looks like
    `postgres://avnadmin:…@pg-…aivencloud.com:…/defaultdb?sslmode=require`
    (Aiven's console may show `ssl-mode=` instead; both work).
+   Download the [Aiven project CA](https://aiven.io/docs/platform/concepts/tls-ssl-certificates)
+   and set `PGSSLROOTCERT` to its absolute path in the shell running the
+   preparation script. Before deploying, upload the certificate as a
+   [Render secret file](https://render.com/docs/configure-environment-variables)
+   named `aiven-ca.pem`. Confirm the runtime can read
+   `/etc/secrets/aiven-ca.pem` and that `PGSSLROOTCERT` points there.
+   Repeat this for any separate workers or migration jobs.
+
 3. Prepare the database (migrations + demo seed + a LISTEN/NOTIFY
    round-trip proof: the SSE backbone, verified before anything else):
 
@@ -37,16 +52,21 @@ In order:
    uv run --project services/api python scripts/prepare-remote-db.py
    ```
 
-   Paste the Aiven URI unchanged at the hidden prompt; the script accepts
+   Paste the Aiven URI unchanged at the hidden prompt (or export
+   `DATABASE_URL` first; the script refuses a URI passed as an argument,
+   because argv shows up in `ps` and shell history). It accepts
    `postgres://` and `postgresql://`, `ssl-mode=` and `sslmode=`, and adds
    `ssl=require` when the URI has no SSL parameter.
 4. Render: New → Blueprint → pick the repo; set `DATABASE_URL` as the one
    secret (the rest of the env comes from `render.yaml`:
    `SETTLEMENT_MODE=inline`, `COOKIE_SECURE=true`,
-   `TRUST_PROXY_HEADERS=true`, `REDIS_URL=""`). Paste the Aiven URI
+   `TRUST_PROXY_HEADERS=true`, `REDIS_URL=""`, `CORS_ORIGINS` pinned to the
+   service URL, `EXPOSE_API_DOCS=false`; change `CORS_ORIGINS` if your
+   service URL differs). Paste the Aiven URI
    unchanged: the app normalizes the scheme and the `sslmode` parameter.
-   Fallback if a connection error mentions SSL anyway: set it explicitly as
-   `postgresql+asyncpg://…?ssl=require`. Deploy.
+   For Aiven hostnames, the app enforces `verify-full` for both the ORM and
+   notification listener. If verification fails, check the hostname and CA
+   before deploying. See the [deployment validation record](phase-5-validation.md).
 5. Verify live:
 
    ```bash
@@ -62,20 +82,39 @@ In order:
    `CORS_ORIGINS` is not needed for the browser path; set it only if
    another origin must call the API directly.
 
-Database upgrades on later deploys: back up the database first, then re-run
-step 3 before deploying code that needs the migration. Migration `m0010`
-renames duplicate display names to enforce case-insensitive uniqueness;
-rolling back the application or migration does not restore those names.
+Database upgrades on later deploys follow
+[database-operations.md](database-operations.md): check, back up and
+verify the backup restores, then migrate in the order that runbook gives.
+A release that starts before its migrations waits for them without serving,
+so the old release keeps answering until they are applied. Rolling the
+application back across `m0011` means downgrading first: everyone signs in
+again, and reports and hidden markets are lost. `m0010` renames duplicate
+display names; downgrading does not restore them, only the backup does.
+Do not re-run step 3 against a live database that serves an older release:
+it migrates straight to head.
+Releases from Phase 7 on cancel markets left unresolved 7 days past close,
+with refunds, within a minute of starting. Settle sample markets you want
+resolved first; see [market-lifecycle.md](market-lifecycle.md).
 The demo seed is idempotent and skips an existing demo world.
+Check that any existing house account belongs to the system before seeding.
+Resolve ownership conflicts manually. The seed refuses to adopt a regular account.
+
+Keep Uvicorn's `--no-proxy-headers` flag on every entrypoint. With proxy trust
+disabled, requests through Next share its loopback rate limit. Enable
+`TRUST_PROXY_HEADERS` only behind a controlled edge that sets or appends the
+client address. Verify `TRUSTED_PROXY_HOPS` against the deployed chain, counting
+from the right. The API accepts that chain only from its loopback proxy.
 
 The Render profile does not run the Kafka relay, so unpublished outbox
-events accumulate by default. Monitor database usage. If this deployment
+events accumulate by default. The API logs the table's size at startup and
+hourly; look for `meridian.outbox` in the Render logs
+([performance.md](performance.md#outbox-growth-on-render)). If this deployment
 will never need those events for a future relay or replay, an operator may
 set `OUTBOX_UNPUBLISHED_RETENTION_DAYS` to a positive number in Render to
 delete unpublished events older than that many days. This deletion is
 permanent; leave the setting at its default of `0` to retain them.
 Neither purge touches lifecycle events (`MarketCreated`, `MarketClosed`,
-`MarketResolved`): the chart markers and move explanations read them back,
+`MarketResolved`, `MarketCancelled`): the chart markers and move explanations read them back,
 and there are at most three per market.
 
 For an application rollback, redeploy the previous image and repeat the
@@ -83,14 +122,24 @@ health and streaming checks. Migration `m0009` appends balanced system
 subsidies for historically settled markets with escrow deficits. Those
 journal entries are retained on an application rollback.
 
-## Uptime monitor (optional)
+## Monitoring
 
-Nothing in the repo pings the service, so on the free plan it sleeps after
-~15 min idle. To keep it warm and get outage alerts, add an external
-monitor, for example [UptimeRobot](https://uptimerobot.com) (free): an HTTP(s)
-monitor on `https://<app>.onrender.com/api/health` every 5 minutes.
-`/api/health` goes through the Next rewrite to the API and checks the
-database, so it fails when either half or the database is down.
+[`monitor.yml`](../.github/workflows/monitor.yml) checks the live site from
+GitHub every half hour, and GitHub emails the repository owner when a run
+fails. It needs no account or secret.
+
+- every half hour: `/api/health` (the site, the API and the database answer)
+  and `/api/status` (the books balance, markets close on time, nothing
+  crashed, answers are quick, the database and the AI budget have room)
+- once a day: no reported market is waiting, and no page broke for visitors
+
+The [runbook](runbook.md) says what each check means and what to do.
+`/api/status` answers 503 when a check fails, so any other uptime monitor can
+watch it too. `python -m app.admin errors` lists what crashed; the traceback
+is in the Render log, one JSON object per line, with a `requestId` that also
+reaches the visitor as `X-Request-ID`.
+GitHub can start runs late, and it pauses schedules after 60 days without a
+commit. Between runs the free host still goes to sleep.
 
 ## Verify the image locally (any Docker host, macOS or Linux)
 
@@ -103,15 +152,17 @@ there).
 ```sh
 docker compose up -d --wait db
 docker build -t meridian-single .
-DB="postgresql+asyncpg://meridian:meridian@host.docker.internal:5434/meridian"
+# exported, then passed by name (`-e DATABASE_URL`): a value written into
+# the docker command line is visible in `ps` and shell history
+export DATABASE_URL="postgresql+asyncpg://meridian:meridian@host.docker.internal:5434/meridian"
 # the entrypoint deliberately runs no migrations, so apply them explicitly
 # before first boot (env flags go BEFORE the image name)
 docker run --rm --add-host=host.docker.internal:host-gateway \
-  --entrypoint sh -e DATABASE_URL="$DB" \
+  --entrypoint sh -e DATABASE_URL \
   meridian-single -c "cd /srv/api && .venv/bin/alembic upgrade head"
 docker run -d --name meridian-verify --add-host=host.docker.internal:host-gateway \
   -p 127.0.0.1:8400:3000 \
-  -e DATABASE_URL="$DB" -e SETTLEMENT_MODE=inline -e REDIS_URL="" \
+  -e DATABASE_URL -e SETTLEMENT_MODE=inline -e REDIS_URL="" \
   meridian-single
 curl -N localhost:8400/api/health                     # {"ok":true}
 curl -N -H 'Accept-Encoding: gzip' localhost:8400/api/markets/<slug>/stream  # ticks arrive unbuffered
@@ -136,13 +187,30 @@ always-on container host (Render, Railway, a VPS) is the right shape; the
 SSE responses are marked `no-transform` so intermediate proxies don't
 buffer them.
 
+## Turning on hosted AI
+
+AI briefs and "Explain this range" are off in this profile, and they cost
+nothing while `LLM_BASE_URL` is unset. Before setting it, decide a budget:
+
+1. Set a hard spending cap in the provider's own dashboard. The app's limits
+   count calls, not money.
+2. Pick `INTEL_GLOBAL_PER_DAY` (default 200) so that the worst day fits the
+   budget. One generation is one model call, or two when the first answer
+   comes back empty or the provider rejects JSON mode; each is limited to
+   1,400 output tokens.
+3. Apply migration `m0014`, then set `LLM_BASE_URL`, `LLM_API_KEY` and
+   `LLM_MODEL` as Render secrets.
+4. With the same settings in your shell, run `python -m app.admin intel-check`.
+   It makes one short model call.
+
+To turn it off again, clear `LLM_BASE_URL`. Trading never depends on it.
+
 ## Scaling past one machine
 
-- A second API process: set `REDIS_URL` (e.g. Upstash) and rate limits
-  and the markets cache become shared, and the SSE tick fan-out moves
-  from per-client Postgres LISTEN to the Redis bridge (ADR 0009) so any
-  instance's clients see every tick. Keep Postgres LISTEN as the
-  origin; Redis is fan-out only.
+- A second API process: set `REDIS_URL` (e.g. Upstash) so that rate limits
+  and the markets cache are shared; without it each process counts on its
+  own. The SSE fan-out then moves from each process's memory to the Redis
+  bridge (ADR 0009). Postgres LISTEN stays the origin; Redis is fan-out only.
 - Event backbone: bring up the compose Kafka + relay + consumers with
   `OTLP_ENDPOINT` pointed at a collector; the outbox contract is
   unchanged.

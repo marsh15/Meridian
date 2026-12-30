@@ -9,6 +9,8 @@ Run from the repo root:
 
 Accepts the URI in whatever shape the provider hands it (postgres:// or
 postgresql://, `ssl-mode=` or `sslmode=`) from DATABASE_URL or a hidden prompt.
+Never as an argument: argv is visible to every local user through `ps` and
+lands in shell history, and the URI carries the database password.
 """
 
 import asyncio
@@ -68,15 +70,18 @@ async def verify_listen_notify(raw_dsn: str) -> None:
 
 
 def main() -> None:
-    if len(sys.argv) > 2:
-        sys.exit(__doc__)
-    supplied = sys.argv[1] if len(sys.argv) == 2 else os.environ.get("DATABASE_URL")
+    if len(sys.argv) > 1:
+        sys.exit("No arguments: set DATABASE_URL or paste the URI at the hidden prompt.\n"
+                 + (__doc__ or ""))
+    supplied = os.environ.get("DATABASE_URL")
     dsn = normalize((supplied or getpass.getpass("Database URI: ")).strip())
     # app modules bind settings (and the engine) at import time
     os.environ["DATABASE_URL"] = dsn
     os.chdir(REPO / "services" / "api")
+    sys.path.insert(0, str(REPO / "services" / "api"))
 
     from alembic.config import Config
+    from app.config import settings
 
     from alembic import command
 
@@ -90,7 +95,7 @@ def main() -> None:
 
     # raw asyncpg parses `sslmode=` in the DSN query (the SQLAlchemy dialect
     # wants the `ssl=` kwarg form instead — hence normalize()'s output)
-    asyncio.run(verify_listen_notify(dsn.replace("+asyncpg", "").replace("ssl=", "sslmode=")))
+    asyncio.run(verify_listen_notify(settings.asyncpg_dsn))
 
 
 if __name__ == "__main__":

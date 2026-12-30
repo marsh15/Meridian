@@ -13,7 +13,8 @@ class Source(BaseModel):
     url: str
     publisher: str
     published_at: str | None = Field(default=None, serialization_alias="publishedAt")
-    quality: Literal["high", "medium", "low"] = "medium"
+    # the model's opinion of the source; None when it gave none
+    quality: Literal["high", "medium", "low"] | None = None
 
     model_config = {"populate_by_name": True}
 
@@ -58,9 +59,10 @@ class Driver(BaseModel):
     kind: Literal["trade_flow", "news", "lifecycle", "liquidity", "other"] = "other"
     weight: float = 0.5
     evidence: str
+    citation: int | None = None
 
 
 class Explanation(BaseModel):
     narrative: str
     drivers: list[Driver] = []
-    confidence: Literal["low", "medium", "high"] = "medium"
+    confidence: Literal["low", "medium", "high"] = "low"

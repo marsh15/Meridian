@@ -5,7 +5,7 @@ set -u
 
 cd /srv/api
 
-.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8393 &
+.venv/bin/python -m uvicorn app.main:app --no-proxy-headers --host 127.0.0.1 --port 8393 &
 API_PID=$!
 WEB_PID=""
 

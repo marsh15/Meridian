@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from app.config import settings
+from app.db import engine
 from app.intel import briefs as briefs_mod
 from app.intel import explain as explain_mod
 from app.intel.provider import LLMError, _extract_json
@@ -31,10 +32,11 @@ def _src(title, publisher="Reuters", days_old=1, url=None):
 def _patch_pipeline(monkeypatch, module, model_output, sources):
     calls = []
 
-    async def fake_gather(query, *, limit=8):
+    async def fake_gather(query, *, limit=8, since=None):
         return sources
 
     async def fake_chat(messages, *, max_tokens=1400):
+        assert engine.pool.checkedout() == 0
         calls.append(messages)
         return model_output
 
@@ -159,8 +161,24 @@ async def test_brief_rate_limited(client, alice, fake_redis, monkeypatch):
         "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
     })
     slug = r.json()["market"]["slug"]
+    other = (await creator_post("/api/markets", json={
+        "question": "Does a second market's brief still spend quota?",
+        "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
+    })).json()["market"]["slug"]
     assert (await client.post(f"/api/markets/{slug}/brief")).status_code == 200
-    assert (await client.post(f"/api/markets/{slug}/brief")).status_code == 429
+    # a fresh cached brief comes back free: the quota is for model calls
+    assert (await client.post(f"/api/markets/{slug}/brief")).status_code == 200
+    assert (await client.post(f"/api/markets/{other}/brief")).status_code == 429
+
+
+async def test_brief_503_spends_no_quota(client, alice, monkeypatch):
+    monkeypatch.setattr(settings, "intel_requests_per_hour", 1)
+    slug = (await creator_post("/api/markets", json={
+        "question": "Does an unconfigured model still burn intel quota?",
+        "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
+    })).json()["market"]["slug"]
+    for _ in range(3):
+        assert (await client.post(f"/api/markets/{slug}/brief")).status_code == 503
 
 
 # ------------------------------ explanations --------------------------------
@@ -191,7 +209,12 @@ async def test_explain_uses_window_data_and_caches(client, alice, monkeypatch):
         "side": "yes", "action": "buy", "dollarsCents": 3000})
     assert r.status_code == 200, r.text
 
+    # a GET only reads the cache: nothing generated yet, nothing generated now
     r = await client.get(f"/api/markets/{slug}/explain?range=1d")
+    assert r.status_code == 404
+    assert calls == []
+
+    r = await client.post(f"/api/markets/{slug}/explain?range=1d")
     assert r.status_code == 200, r.text
     ex = r.json()["explanation"]
     assert ex["range"] == "1d"
@@ -200,10 +223,31 @@ async def test_explain_uses_window_data_and_caches(client, alice, monkeypatch):
     # the model saw the real trade in its prompt (amounts format as $30)
     assert "$30" in calls[0][1]["content"]
 
-    # cached for the range — model called once
+    # cached for the range — model called once; the cache is public via GET
+    r = await client.post(f"/api/markets/{slug}/explain?range=1d")
+    assert r.status_code == 200
     r = await client.get(f"/api/markets/{slug}/explain?range=1d")
     assert r.status_code == 200
+    assert r.json()["explanation"]["range"] == "1d"
     assert len(calls) == 1
+
+
+async def test_explain_cache_hits_spend_no_quota(client, alice, fake_redis, monkeypatch):
+    _patch_pipeline(monkeypatch, explain_mod, GOOD_EXPLAIN, [])
+    monkeypatch.setattr(settings, "llm_base_url", "http://stub:1/v1")
+    monkeypatch.setattr(settings, "intel_requests_per_hour", 1)
+    slug = (await creator_post("/api/markets", json={
+        "question": "Do cached explanations stay free for the viewer?",
+        "category": "Tech", "closesAt": "2099-01-01", "initialYes": 50,
+    })).json()["market"]["slug"]
+    r = await client.post(f"/api/markets/{slug}/orders", json={
+        "side": "yes", "action": "buy", "dollarsCents": 3000})
+    assert r.status_code == 200, r.text
+    url = f"/api/markets/{slug}/explain"
+    assert (await client.post(f"{url}?range=1d")).status_code == 200
+    for _ in range(3):
+        assert (await client.post(f"{url}?range=1d")).status_code == 200
+    assert (await client.post(f"{url}?range=1w")).status_code == 429
 
 
 async def test_explain_requires_auth(client, alice):
@@ -212,12 +256,14 @@ async def test_explain_requires_auth(client, alice):
     from app.main import app
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as anon:
-        r = await anon.get("/api/markets/will-anything/explain?range=1d")
-        assert r.status_code in (401, 404)  # 404 hits before auth on bad slug
+        r = await anon.post("/api/markets/will-anything/explain?range=1d")
+        assert r.status_code == 401
 
 
 async def test_explain_404_on_unknown_market(client, alice):
     r = await client.get("/api/markets/no-such-market-ever/explain?range=1d")
+    assert r.status_code == 404
+    r = await client.post("/api/markets/no-such-market-ever/explain?range=1d")
     assert r.status_code == 404
 
 

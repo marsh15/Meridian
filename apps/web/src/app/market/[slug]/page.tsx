@@ -1,20 +1,23 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
-import { api } from "@/lib/api";
-import { fmtVol, fmtDate } from "@/lib/format";
+import { api, isNotFound } from "@/lib/api";
+import { changeLabel, fmtVol, fmtCloseDate, fmtDate } from "@/lib/format";
 import { useAuth } from "@/auth/AuthContext";
 import { useMarketStream } from "@/hooks/useMarketStream";
 import type { MarketDetail } from "@meridian/contracts";
-import { AnimatedNumber, AnimatedToast } from "@/components/AnimatedPrice";
+import { AnimatedNumber } from "@/components/AnimatedPrice";
+import QueryError from "@/components/QueryError";
+import { useToast } from "@/components/Toast";
 import MarketChart from "@/components/MarketChart";
 import TradePanel from "@/components/TradePanel";
 import PositionCard from "@/components/PositionCard";
 import RecentTrades from "@/components/RecentTrades";
 import MarketCard from "@/components/MarketCard";
+import ReportMarket from "@/components/ReportMarket";
 import BriefCard from "@/components/BriefCard";
 import ExplainPanel from "@/components/ExplainPanel";
 import { useIntelStatus } from "@/hooks/useIntelStatus";
@@ -23,53 +26,55 @@ export default function MarketDetail() {
   const params = useParams<{ slug: string }>();
   const slug = params?.slug ?? null;
   const qc = useQueryClient();
+  const { refreshUser } = useAuth();
   const intelConfigured = useIntelStatus();
-  const [status, setStatus] = useState<"loading" | "ready" | "missing">("loading");
-  const [toast, setToastState] = useState<{ msg: string; isError: boolean } | null>(null);
-  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const setToast = useToast();
 
-  const { data, error } = useQuery({
+  const { data, error, refetch } = useQuery({
     queryKey: ["market", slug],
     queryFn: () => api.market(slug as string),
     enabled: !!slug,
-    retry: false,
+    staleTime: 0, // a cached copy may predate trades made while away
   });
   useMarketStream(slug);
 
   const { data: list } = useQuery({ queryKey: ["markets"], queryFn: api.markets });
   const market = data?.market;
 
+  const settled = market?.status === "resolved" || market?.status === "cancelled";
+
+  /* settling pays every holder on the page, whoever pressed the button */
+  const wasSettled = useRef<boolean | null>(null);
   useEffect(() => {
-    if (error) setStatus("missing");
-    else if (market) setStatus("ready");
-  }, [error, market]);
+    if (!market) return;
+    if (wasSettled.current === false && settled) {
+      void refreshUser();
+      for (const queryKey of [["portfolio"], ["markets"], ["categories"], ["candles", slug]]) {
+        void qc.invalidateQueries({ queryKey });
+      }
+    }
+    wasSettled.current = settled;
+  }, [market, settled, slug, refreshUser, qc]);
 
-  const setToast = useCallback((msg: string, isError = false) => {
-    if (hideTimer.current) clearTimeout(hideTimer.current);
-    setToastState({ msg, isError });
-    hideTimer.current = setTimeout(() => setToastState(null), 3500);
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (hideTimer.current) clearTimeout(hideTimer.current);
-    },
-    [],
-  );
-
-  const onDone = useCallback(() => {
-    qc.invalidateQueries({ queryKey: ["market", slug] });
-    qc.invalidateQueries({ queryKey: ["markets"] });
-  }, [qc, slug]);
-
-  if (status === "missing") {
+  /* only a 404 means there is no such market; any other failure keeps the
+     page that is already showing, or offers another try */
+  if (isNotFound(error)) {
     return (
       <main className="wrap notfound">
-        <h2>Market not found</h2>
+        <h1>Market not found</h1>
         <p>This contract may have expired or never existed.</p>
         <Link className="btn btn-primary" href="/">
           Back to markets
         </Link>
+      </main>
+    );
+  }
+
+  if (!market && error) {
+    return (
+      <main className="wrap page">
+        <h1 className="vh">Market</h1>
+        <QueryError what="this market" error={error} onRetry={() => void refetch()} />
       </main>
     );
   }
@@ -92,12 +97,13 @@ export default function MarketDetail() {
     )
     .slice(0, 3);
 
-  const up = market.change24h >= 0;
+  const change = changeLabel(market.change24h);
   const resolved = market.status === "resolved";
+  const cancelled = market.status === "cancelled";
   // status === "closed" is the server's word (sweeper transitioned it);
   // the clock check is a pre-sweep fallback for freshly expired markets
   const closed =
-    !resolved &&
+    !settled &&
     (market.status === "closed" ||
       new Date(market.closesAt).getTime() < Date.now());
 
@@ -114,22 +120,43 @@ export default function MarketDetail() {
           the other side expired worthless.
         </div>
       )}
+      {cancelled && (
+        <div className="banner neutral">
+          <b>Cancelled.</b> This market will not resolve. Every open position
+          was refunded what the trader still had in it.
+        </div>
+      )}
       {closed && (
         <div className="banner neutral">
-          <b>Closed {fmtDate(market.closesAt)}.</b> Trading is paused —
+          <b>Closed {fmtCloseDate(market.closesAt)}.</b> Trading is paused —
           awaiting the creator&apos;s resolution.
+          {market.autoCancelAt && (
+            <>
+              {" "}If it is still unresolved on {fmtCloseDate(market.autoCancelAt)},
+              it is cancelled and open positions are refunded.
+            </>
+          )}
         </div>
       )}
 
+      {/* price, then trading, then reading: the order on a phone */}
       <div className="detail-grid">
         <div className="detail-main">
           <div className="detail-head">
             <div className="chips-row">
               <span className="tag">{market.category}</span>
               <span className="tag">{market.ticker}</span>
-              <span className="tag">Closes {fmtDate(market.closesAt)}</span>
+              <span className="tag" title="Trading ends at 23:59 UTC">
+                {settled ? "Close date" : closed ? "Closed" : "Closes"} {fmtCloseDate(market.closesAt)}
+              </span>
               {market.creatorName && (
-                <span className="tag">by {market.creatorName}</span>
+                market.creatorId ? (
+                  <Link className="tag tag-link" href={`/u/id/${market.creatorId}`}>
+                    by {market.creatorName}
+                  </Link>
+                ) : (
+                  <span className="tag">by {market.creatorName}</span>
+                )
               )}
             </div>
             <h1 className="detail-h1">{market.question}</h1>
@@ -147,9 +174,7 @@ export default function MarketDetail() {
               </div>
               <div className="stat">
                 <div className="label">24h change</div>
-                <b className={up ? "up" : "down"}>
-                  {up ? "▲" : "▼"} {Math.abs(market.change24h)}¢
-                </b>
+                <b className={change.dir}>{change.text}</b>
               </div>
               <div className="stat">
                 <div className="label">Volume</div>
@@ -163,42 +188,13 @@ export default function MarketDetail() {
           </div>
 
           <ChartCard market={market} />
-
-          <div className="card about-card">
-            <h3>About this market</h3>
-            {market.description ? (
-              <p>{market.description}</p>
-            ) : (
-              <p className="muted">No description provided.</p>
-            )}
-            {market.resolution && (
-              <p className="res">
-                <b>Resolution:</b> {market.resolution}
-              </p>
-            )}
-          </div>
-
-          {intelConfigured && <BriefCard slug={market.slug} />}
-
-          <RecentTrades market={market} />
-
-          {related.length > 0 && (
-            <>
-              <h2 className="section-title">Related markets</h2>
-              <div className="related-grid">
-                {related.map((m, i) => (
-                  <MarketCard key={m.id} market={m} index={i} />
-                ))}
-              </div>
-            </>
-          )}
         </div>
 
         <aside className="side-panel">
-          <TradePanel market={market} onDone={onDone} setToast={setToast} />
-          <PositionCard market={market} onDone={onDone} setToast={setToast} />
-          {market.isCreator && !resolved && (
-            <ResolveCard slug={market.slug} onDone={onDone} setToast={setToast} />
+          <TradePanel market={market} setToast={setToast} />
+          <PositionCard market={market} setToast={setToast} />
+          {market.isCreator && !settled && (
+            <ResolveCard slug={market.slug} setToast={setToast} />
           )}
           <div className="card stats-card">
             <div className="stat-line">
@@ -217,15 +213,41 @@ export default function MarketDetail() {
               <span>Fee</span>
               <b>None (demo)</b>
             </div>
+            <ReportMarket slug={market.slug} />
           </div>
         </aside>
-      </div>
 
-      <AnimatedToast
-        show={toast !== null}
-        message={toast?.msg ?? ""}
-        isError={!!toast?.isError}
-      />
+        <div className="detail-more">
+          <div className="card about-card">
+            <h3>About this market</h3>
+            {market.description ? (
+              <p>{market.description}</p>
+            ) : (
+              <p className="muted">No description provided.</p>
+            )}
+            {market.resolution && (
+              <p className="res">
+                <b>Resolution:</b> {market.resolution}
+              </p>
+            )}
+          </div>
+
+          {intelConfigured && <BriefCard slug={market.slug} settled={settled} />}
+
+          <RecentTrades market={market} />
+
+          {related.length > 0 && (
+            <>
+              <h2 className="section-title">Related markets</h2>
+              <div className="related-grid">
+                {related.map((m, i) => (
+                  <MarketCard key={m.id} market={m} index={i} />
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
     </main>
   );
 }
@@ -250,7 +272,7 @@ function ChartCard({ market }: { market: MarketDetail }) {
   // own query key (not under ["market", slug]): tick-driven invalidations
   // must not refetch three date_bin aggregations; keepPreviousData so a
   // range switch doesn't blank the chart while loading
-  const { data, isPending } = useQuery({
+  const { data, isPending, isError, error, refetch } = useQuery({
     queryKey: ["candles", market.slug, range],
     queryFn: () => api.marketCandles(market.slug, range),
     placeholderData: keepPreviousData,
@@ -270,7 +292,7 @@ function ChartCard({ market }: { market: MarketDetail }) {
   const to =
     candles[candles.length - 1] != null
       ? fmtTs(candles[candles.length - 1].t)
-      : fmtDate(market.closesAt);
+      : fmtCloseDate(market.closesAt);
 
   return (
     <div className="card chart-card">
@@ -294,98 +316,140 @@ function ChartCard({ market }: { market: MarketDetail }) {
           ))}
         </div>
       </div>
+      {isError && (
+        <QueryError compact what="this chart" error={error} onRetry={() => void refetch()} />
+      )}
       <MarketChart
         candles={candles}
         markers={data?.markers ?? []}
         livePrice={market.price}
         resolvedOutcome={market.outcome}
-        emptyMessage={isPending ? "Loading chart…" : "No trades in this window yet."}
+        emptyMessage={
+          isPending ? "Loading chart…" : isError ? "" : "No trades in this window yet."
+        }
       />
       {intelConfigured && <ExplainPanel slug={market.slug} range={range} />}
     </div>
   );
 }
 
-const SETTLE_POLL_MS = 1000;
-const SETTLE_POLL_LIMIT = 60;
+const SETTLE_POLL_MS = 3_000;
 
+type ResolveStep = "choose" | "yes" | "no" | "void" | "sending" | "settling";
+
+/* The pressed button is gone once the card moves on: take keyboard and
+   screen reader users along. Not inline, or it would run on every render. */
+const focusOnMount = (el: HTMLElement | null) => el?.focus();
+
+/* The page drops this card once the market is settled, so the card only
+   walks up to that point. */
 function ResolveCard({
   slug,
-  onDone,
   setToast,
 }: {
   slug: string;
-  onDone: () => void;
   setToast: (msg: string, isError?: boolean) => void;
 }) {
-  const [confirming, setConfirming] = useState<"yes" | "no" | null>(null);
-  const [settling, setSettling] = useState(false);
-  const { refreshUser } = useAuth();
+  const [step, setStep] = useState<ResolveStep>("choose");
+  const [returned, setReturned] = useState(false);
+  const qc = useQueryClient();
 
-  async function finish(outcome: "yes" | "no") {
-    setToast(`Market resolved ${outcome.toUpperCase()}`);
-    await refreshUser();
-    onDone();
-  }
+  // 202: the outcome is recorded but the worker hasn't paid out yet. The
+  // stream announces the end; polling covers a tick that got lost.
+  useQuery({
+    queryKey: ["market", slug],
+    queryFn: () => api.market(slug),
+    enabled: step === "settling",
+    refetchInterval: SETTLE_POLL_MS,
+  });
 
-  async function resolve(outcome: "yes" | "no") {
+  async function confirm(choice: "yes" | "no" | "void") {
+    setStep("sending");
     try {
-      const res = await api.resolve(slug, outcome);
-      if (!res.settling) {
-        await finish(outcome);
+      const res = await (choice === "void" ? api.cancel(slug) : api.resolve(slug, choice));
+      if (res.settling) {
+        setStep("settling");
+        setToast(
+          choice === "void"
+            ? "Cancellation submitted. Refunds are on their way."
+            : "Resolution submitted. Settlement is finishing…",
+        );
         return;
       }
-      // 202: the outcome is recorded durably but the worker hasn't confirmed
-      // yet. Don't offer the buttons again (a second signal would overwrite
-      // the first); poll until the market reads resolved.
-      setConfirming(null);
-      setSettling(true);
-      setToast("Resolution submitted. Settlement is finishing…");
-      for (let i = 0; i < SETTLE_POLL_LIMIT; i++) {
-        await new Promise((r) => setTimeout(r, SETTLE_POLL_MS));
-        const { market } = await api.market(slug).catch(() => ({ market: null }));
-        if (market?.status === "resolved") {
-          await finish(outcome);
-          return;
-        }
+      setToast(
+        choice === "void"
+          ? "Market cancelled. Open positions were refunded."
+          : `Market resolved ${choice.toUpperCase()}`,
+      );
+      for (const queryKey of [["market", slug], ["markets"], ["categories"]]) {
+        void qc.invalidateQueries({ queryKey });
       }
-      setToast("Settlement is taking longer than usual. Refresh in a minute.", true);
     } catch (err) {
-      setToast(err instanceof Error ? err.message : "Request failed", true);
+      setReturned(true);
+      setStep("choose");
+      setToast(err instanceof Error ? err.message : "Something went wrong. Try again.", true);
     }
   }
 
   return (
     <div className="card stats-card resolve-card">
       <div className="label card-label">Creator tools</div>
-      {settling ? (
-        <p className="resolve-q">
-          Settling… this market will resolve shortly.
+      {step === "sending" || step === "settling" ? (
+        <p className="resolve-q" aria-live="polite" tabIndex={-1} ref={focusOnMount}>
+          {step === "sending"
+            ? "Submitting…"
+            : "Settling… your outcome is recorded, and payouts finish on their own. You can leave this page."}
         </p>
-      ) : confirming ? (
+      ) : step === "choose" ? (
+        <div
+          className="resolve-btns"
+          role="group"
+          aria-label="Settle this market"
+          tabIndex={-1}
+          ref={returned ? focusOnMount : null}
+        >
+          <button className="btn-mini yes" onClick={() => setStep("yes")}>
+            Resolve YES
+          </button>
+          <button className="btn-mini no" onClick={() => setStep("no")}>
+            Resolve NO
+          </button>
+          <button className="btn-mini" onClick={() => setStep("void")}>
+            Void &amp; refund
+          </button>
+        </div>
+      ) : (
         <>
-          <p className="resolve-q">
-            Pay $1 per <b>{confirming === "yes" ? "YES" : "NO"}</b> share and
-            close this market?
+          <p className="resolve-q" tabIndex={-1} ref={focusOnMount}>
+            {step === "void" ? (
+              <>
+                Cancel this market as ambiguous? Every open position is refunded
+                what the trader still has in it, and it can never resolve.
+              </>
+            ) : (
+              <>
+                Pay $1 per <b>{step.toUpperCase()}</b> share and close this market? This can&apos;t be undone.
+              </>
+            )}
           </p>
           <div className="resolve-btns">
-            <button className="btn-mini yes" onClick={() => resolve(confirming)}>
-              Confirm {confirming === "yes" ? "YES" : "NO"}
+            <button
+              className={`btn-mini ${step === "void" ? "no" : "yes"}`}
+              onClick={() => void confirm(step)}
+            >
+              {step === "void" ? "Confirm cancel" : `Confirm ${step.toUpperCase()}`}
             </button>
-            <button className="btn-mini" onClick={() => setConfirming(null)}>
-              Cancel
+            <button
+              className="btn-mini"
+              onClick={() => {
+                setReturned(true);
+                setStep("choose");
+              }}
+            >
+              {step === "void" ? "Keep market" : "Cancel"}
             </button>
           </div>
         </>
-      ) : (
-        <div className="resolve-btns">
-          <button className="btn-mini yes" onClick={() => setConfirming("yes")}>
-            Resolve YES
-          </button>
-          <button className="btn-mini no" onClick={() => setConfirming("no")}>
-            Resolve NO
-          </button>
-        </div>
       )}
     </div>
   );

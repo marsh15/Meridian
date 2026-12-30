@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  AnimatePresence,
   motion,
   useMotionValue,
   useReducedMotion,
@@ -10,9 +9,8 @@ import {
   useTransform,
 } from "motion/react";
 
-/* The two micro-animation moments (per the taste rules: tiny, meaningful,
-   reduced-motion-safe) — a price/balance that tweens between values as
-   ticks and fills land, flashing its direction; and the fill toast. */
+/* A price/balance that tweens between values as ticks and fills land,
+   flashing its direction. Still under reduced motion. */
 
 export function AnimatedNumber({
   value,
@@ -28,7 +26,9 @@ export function AnimatedNumber({
 }) {
   const reduce = useReducedMotion();
   const mv = useMotionValue(value);
-  const spring = useSpring(mv, { stiffness: 140, damping: 22 });
+  // damping >= 2 * sqrt(stiffness): any less and the number swings past its
+  // target, showing for a moment money the trader doesn't have
+  const spring = useSpring(mv, { stiffness: 140, damping: 24 });
   const text = useTransform(spring, (v) => format(v));
   const [dir, setDir] = useState<"up" | "down" | null>(null);
   const prev = useRef(value);
@@ -48,32 +48,4 @@ export function AnimatedNumber({
   const cls = `${className ?? ""} ${dir ? `tick-${dir}` : ""}`.trim();
   if (reduce) return <span className={cls}>{format(value)}</span>;
   return <motion.span className={cls}>{text}</motion.span>;
-}
-
-export function AnimatedToast({
-  show,
-  message,
-  isError,
-}: {
-  show: boolean;
-  message: string;
-  isError: boolean;
-}) {
-  return (
-    <AnimatePresence>
-      {show && (
-        <motion.div
-          key="toast"
-          className={`toast motion-toast ${isError ? "error" : ""}`}
-          role={isError ? "alert" : "status"}
-          initial={{ y: 14, opacity: 0, scale: 0.98 }}
-          animate={{ y: 0, opacity: 1, scale: 1 }}
-          exit={{ y: 6, opacity: 0 }}
-          transition={{ type: "spring", stiffness: 420, damping: 32 }}
-        >
-          {message}
-        </motion.div>
-      )}
-    </AnimatePresence>
-  );
 }

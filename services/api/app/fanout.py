@@ -23,7 +23,26 @@ from app.config import settings
 log = logging.getLogger("meridian.fanout")
 
 CHANNEL = "meridian:ticks"
+# control message on that channel: ticks were lost upstream, so every stream
+# must end and let its client reconnect for fresh state
+RESYNC = '{"type":"resync"}'
 LOCAL_PROBE_S = 30.0
+
+
+async def _hold(conn: asyncpg.Connection, probe_s: float) -> None:
+    """Keep a LISTEN connection until it is gone, then raise. A server that
+    restarts closes it and is noticed at once; a half-dead TCP path (NAT
+    timeout, no FIN) never says anything, so that is what the probe is for."""
+    dropped = asyncio.Event()
+    conn.add_termination_listener(lambda _c: dropped.set())
+    while True:
+        try:
+            async with asyncio.timeout(probe_s):
+                await dropped.wait()
+        except TimeoutError:
+            await conn.execute("SELECT 1")
+        else:
+            raise ConnectionError("the database closed the listener connection")
 
 
 class TickHub:
@@ -34,9 +53,6 @@ class TickHub:
         self._starter: asyncio.Task | None = None
         self._pg: asyncpg.Connection | None = None
         self.active_streams = 0
-        # fire-and-forget publish tasks must be referenced or the GC may
-        # cancel them mid-flight; the discard callback keeps the set small
-        self._bg_tasks: set[asyncio.Task] = set()
         # in-memory fan-out (no Redis): one shared LISTEN task, N client queues
         self._local_task: asyncio.Task | None = None
         self._local_pg: asyncpg.Connection | None = None
@@ -46,10 +62,6 @@ class TickHub:
     @property
     def enabled(self) -> bool:
         return self._task is not None
-
-    @property
-    def local_subscribers(self) -> int:
-        return len(self._queues)
 
     async def start(self) -> None:
         if self._task is not None or self._starter is not None:
@@ -111,13 +123,17 @@ class TickHub:
         self._broadcast(None)
 
     def _broadcast(self, payload: str | None) -> None:
-        """Hand a tick (or None = end of stream) to every client queue. A slow
-        client's queue drops its oldest entry rather than blocking the rest;
-        each tick carries the full price state, so a newer one supersedes."""
+        """Hand a tick (or None = end of stream) to every client queue. A
+        client too slow to drain its queue is disconnected rather than
+        blocking the rest: dropping single ticks could lose the last one of
+        a quiet market for good, while a reconnect refetches everything."""
         for q in list(self._queues):
             if q.full():
-                with contextlib.suppress(asyncio.QueueEmpty):
+                while not q.empty():
                     q.get_nowait()
+                q.put_nowait(None)
+                self._queues.discard(q)
+                continue
             q.put_nowait(payload)
 
     def subscribe_local(self) -> asyncio.Queue:
@@ -151,10 +167,7 @@ class TickHub:
                 await conn.add_listener("market_ticks", on_notify)
                 self._local_ready.set()
                 backoff = 1.0
-                # probe so a half-dead TCP path surfaces as a reconnect
-                while True:
-                    await asyncio.sleep(LOCAL_PROBE_S)
-                    await conn.execute("SELECT 1")
+                await _hold(conn, LOCAL_PROBE_S)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -172,53 +185,73 @@ class TickHub:
                 self._local_pg = None
 
     async def _bridge(self, r) -> None:
-        loop = asyncio.get_running_loop()
+        dropped = False
         while True:
+            publisher = None
             try:
                 conn = await asyncpg.connect(settings.asyncpg_dsn)
                 self._pg = conn
+                # one queue, one publisher: a task per tick could reach Redis
+                # out of order and leave a pre-resolution price on screen
+                pending: asyncio.Queue[str] = asyncio.Queue()
+                publisher = asyncio.create_task(self._publish_loop(r, pending))
 
-                def on_notify(_c, _pid, _ch, payload: str) -> None:
-                    # called on the event-loop thread; schedule the publish
-                    loop.call_soon_threadsafe(self._publish_now, r, payload)
+                def on_notify(_c, _pid, _ch, payload: str, _q=pending) -> None:
+                    _q.put_nowait(payload)
 
                 await conn.add_listener("market_ticks", on_notify)
-                # a half-dead TCP path (NAT idle timeout, no FIN) never
-                # raises — probe the connection so the link failure turns
-                # into the reconnect below instead of silent ticklessness
-                while True:
-                    await asyncio.sleep(30.0)
-                    await conn.execute("SELECT 1")
+                if dropped:
+                    # notifications sent while we were away are gone
+                    pending.put_nowait(RESYNC)
+                    dropped = False
+                await _hold(conn, LOCAL_PROBE_S)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 log.warning("tick bridge dropped — reconnecting in 1s", exc_info=True)
+                dropped = True
                 await asyncio.sleep(1)
             finally:
+                if publisher is not None:
+                    publisher.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await publisher
                 if self._pg is not None:
                     with contextlib.suppress(Exception):
                         await self._pg.close()
                     self._pg = None
 
-    def _publish_now(self, r, payload: str) -> None:
-        async def _publish() -> None:
+    async def _publish_loop(self, r, pending: asyncio.Queue) -> None:
+        """Publish in commit order. A tick Redis refuses is lost to the
+        clients subscribed there, so once Redis answers again they are told
+        to resync before anything newer is sent."""
+        missed = False
+        while True:
+            payload = await pending.get()
             try:
+                if missed:
+                    await r.publish(CHANNEL, RESYNC)
+                    missed = False
                 await r.publish(CHANNEL, payload)
-            except Exception:
-                log.warning("tick publish failed", exc_info=True)
-
-        task = asyncio.ensure_future(_publish())
-        self._bg_tasks.add(task)
-        task.add_done_callback(self._bg_tasks.discard)
+            except Exception as err:
+                missed = True
+                redis_mod.mark_down(err)
 
     async def subscribe(self):
         """A Redis pubsub subscribed to the tick channel, or None when the
-        hub isn't running (caller falls back to direct pg LISTEN)."""
+        hub isn't running or Redis is unreachable right now (the caller
+        falls back to the in-process fan-out)."""
         r = await redis_mod.get_redis()
         if r is None or not self.enabled:
             return None
         pubsub = r.pubsub()
-        await pubsub.subscribe(CHANNEL)
+        try:
+            await pubsub.subscribe(CHANNEL)
+        except Exception as err:
+            redis_mod.mark_down(err)
+            with contextlib.suppress(Exception):
+                await pubsub.aclose()
+            return None
         return pubsub
 
 

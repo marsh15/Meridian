@@ -2,9 +2,20 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
 import type { Driver, Explanation } from "@meridian/contracts";
-import { safeHttpUrl } from "@/lib/safeUrl";
+import { fmtMoney } from "@/lib/format";
+import { useAuth } from "@/auth/AuthContext";
+import {
+  AiNotice,
+  Cite,
+  CitedText,
+  IntelError,
+  IntelPending,
+  SourceList,
+} from "@/components/IntelBits";
+
+const SRC = "explain-src";
 
 /* same ids/labels as the ChartCard range chips */
 const RANGE_LABELS: Record<string, string> = {
@@ -36,15 +47,6 @@ function fmtWindowTime(iso: string): string {
       });
 }
 
-function explainError(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 401) return "Sign in to use this";
-    if (err.status === 503) return "Not configured (LLM_BASE_URL)";
-    return err.message; // 429 / 502 come back human-readable
-  }
-  return err instanceof Error ? err.message : "Request failed";
-}
-
 export default function ExplainPanel({
   slug,
   range,
@@ -52,6 +54,7 @@ export default function ExplainPanel({
   slug: string;
   range: string;
 }) {
+  const { user, openAuth } = useAuth();
   const [explanation, setExplanation] = useState<Explanation | null>(null);
   const rangeRef = useRef(range);
   const label = RANGE_LABELS[range] ?? range.toUpperCase();
@@ -61,7 +64,8 @@ export default function ExplainPanel({
     onSuccess: (data, r) => {
       // a slow response for an abandoned range must not paint a stale
       // narrative under the new window
-      if (r === rangeRef.current) setExplanation(data.explanation);
+      if (r === rangeRef.current && data.explanation.range === r)
+        setExplanation(data.explanation);
     },
   });
 
@@ -79,13 +83,13 @@ export default function ExplainPanel({
       <div className="explain-head">
         <button
           className="explain-trigger"
-          onClick={() => mutate(range)}
+          onClick={() => (user ? mutate(range) : openAuth("login"))}
           disabled={isPending}
         >
           <span className="explain-spark" aria-hidden="true">
             ✦
           </span>
-          {isPending ? `Analyzing the ${label} range…` : "Explain this range"}
+          {isPending ? `Analyzing the ${label} range…` : `Explain the ${label} range with AI`}
         </button>
         {explanation && (
           <span className={`conf conf-${explanation.confidence}`}>
@@ -94,30 +98,43 @@ export default function ExplainPanel({
         )}
       </div>
 
-      {isPending && !explanation && (
-        <p className="explain-pending">
-          Local models take a minute or two — hang tight.
-        </p>
-      )}
-      {isError && error && (
-        <p className="explain-error">{explainError(error)}</p>
-      )}
+      <IntelPending active={isPending} what={`Reading the ${label} range.`} />
+      {isError && <IntelError error={error} onRetry={() => mutate(range)} />}
 
       {explanation && (
         <div className="explain-body">
-          <p className="explain-narrative">{explanation.narrative}</p>
+          {explanation.facts && (
+            <p className="explain-facts">
+              <b>Exchange data:</b> {explanation.facts.startPrice ?? "–"}¢ →{" "}
+              {explanation.facts.endPrice ?? "–"}¢ · {explanation.facts.trades}{" "}
+              {explanation.facts.trades === 1 ? "trade" : "trades"} ·{" "}
+              {fmtMoney(explanation.facts.yesBoughtCents)} toward Yes,{" "}
+              {fmtMoney(explanation.facts.yesSoldCents)} toward No
+            </p>
+          )}
+          <p className="explain-narrative">
+            <CitedText
+              text={explanation.narrative}
+              sources={explanation.sources}
+              prefix={SRC}
+            />
+          </p>
 
           {explanation.drivers.length > 0 && (
-            <div className="driver-chips">
+            <ul className="driver-list">
               {explanation.drivers.map((d, i) => (
-                <span key={i} className="driver-chip" title={d.evidence}>
-                  <span className="driver-kind">{DRIVER_LABELS[d.kind]}</span>
-                  <span className="driver-weight">
-                    {Math.round(d.weight * 100)}%
+                <li key={i} className="driver-row">
+                  <span className="driver-chip">
+                    <span className="driver-kind">{DRIVER_LABELS[d.kind]}</span>
+                    <span className="driver-weight">{Math.round(d.weight * 100)}%</span>
                   </span>
-                </span>
+                  <span className="driver-evidence">
+                    {d.evidence}
+                    {d.citation != null && <Cite n={d.citation} prefix={SRC} />}
+                  </span>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
 
           <div className="explain-window">
@@ -125,23 +142,15 @@ export default function ExplainPanel({
             {fmtWindowTime(explanation.window.to)}
           </div>
 
-          {explanation.sources.length > 0 && (
-            <div className="explain-sources">
-              {explanation.sources.map((s) => (
-                <a
-                  key={s.idx}
-                  href={safeHttpUrl(s.url) ?? "#"}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={(e) => {
-                    if (safeHttpUrl(s.url) == null) e.preventDefault();
-                  }}
-                >
-                  {s.title}
-                </a>
-              ))}
-            </div>
+          {explanation.sources.length > 0 ? (
+            <SourceList sources={explanation.sources} prefix={SRC} />
+          ) : (
+            <p className="explain-window">
+              No news from this window was found; this rests on the market&apos;s own trades.
+            </p>
           )}
+
+          <AiNotice model={explanation.model} generatedAt={explanation.generatedAt} />
         </div>
       )}
     </div>

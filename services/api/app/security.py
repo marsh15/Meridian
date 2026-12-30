@@ -23,3 +23,7 @@ def verify_password(password: str, stored: str) -> bool:
         return hmac.compare_digest(candidate, bytes.fromhex(hash_hex))
     except (ValueError, TypeError):
         return False
+
+
+def session_digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()

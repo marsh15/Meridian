@@ -117,13 +117,12 @@ async def test_early_resolution_skips_the_close_timer(client, alice, env):
         assert await handle.result() == "no"
 
     await _wait_status(mid, "resolved")
-    assert await _status(mid) == "resolved"  # never passed through 'closed'
     async with engine.connect() as conn:
         kinds = (await conn.execute(
             text("SELECT event_type FROM outbox_events WHERE aggregate = :a ORDER BY id"),
             {"a": f"market:{slug}"},
         )).scalars().all()
-    assert "MarketClosed" not in kinds
+    assert "MarketClosed" not in kinds  # never passed through 'closed'
     assert kinds[-1] == "MarketResolved"
 
 

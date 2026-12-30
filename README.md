@@ -7,7 +7,11 @@ market maker, instant fills, live prices over SSE, play money.
 
 ![Meridian demo](docs/demo.gif)
 
-<sub>22-second demo. [Download the full-quality video with sound](https://github.com/marsh15/Meridian/raw/main/docs/demo.mp4).</sub>
+<sub>26-second demo. [Download the full-quality video with sound](https://github.com/marsh15/Meridian/raw/main/docs/demo.mp4).</sub>
+
+| A market | Your portfolio |
+|---|---|
+| ![A market page: price chart, order form and your position](docs/screenshots/market.jpg) | ![Portfolio: net worth, profit and open positions](docs/screenshots/portfolio.jpg) |
 
 ## Live demo
 
@@ -19,8 +23,9 @@ orders fill instantly against the LMSR market maker, and the double-entry
 ledger reconciles every fill ([deploy profile](docs/deploy.md)).
 
 Free-tier caveats: after ~15 min idle the service sleeps, so the first
-load pays a ~50 s cold start (an optional external uptime monitor on
-`/api/health`, see [docs/deploy.md](docs/deploy.md), can keep it warm), and
+load pays a ~50 s cold start (a scheduled workflow checks the site every
+half hour, see [monitoring](docs/deploy.md#monitoring), but doesn't keep it
+awake), and
 this profile scales the architecture down: settlement runs inline
 with Redis, Kafka, and Temporal off. Rate limits fall back to per-process
 counters when Redis is unavailable. The full stack runs locally with `make dev` below.
@@ -55,8 +60,9 @@ the same code minus Kafka, Temporal, and Redis.
 | Cache/limits | Redis: hot-market cache, fixed-window rate limits, SSE fan-out; rate limits fall back to per-process counters |
 | Intelligence | Market briefs + move explanations: keyless retrieval (news RSS, Wikipedia) → lexical rerank → any OpenAI-compatible LLM (Ollama locally) → cited, validated structure ([ADR 0010](docs/adr/0010-intelligence-layer.md)) |
 | Observability | OTel → collector → Prometheus · Tempo · Grafana (order-pipeline dashboard) + k6 load profile |
-| Tests | pytest (API) · Vitest (AMM mirror vs Python fixtures) · Playwright (creator and trader signup → trade → resolve; run locally) |
+| Tests | pytest (API) · Vitest (AMM mirror vs Python fixtures) · Playwright (creator and trader signup → trade → resolve; CI and local) |
 
+New to the code? Start with the [engineering walkthrough](docs/walkthrough.md).
 Decisions are recorded in [docs/adr/](docs/adr/); the phased target
 architecture (Kafka, Temporal, ledger, charts, AI layer) is in
 [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -88,7 +94,8 @@ make test        # API: math, money, concurrency, idempotency, lifecycle, pagina
 make typecheck   # web: tsc --noEmit
 make test-unit   # web: Vitest, lib/amm.ts mirror against Python-engine fixtures
 pnpm --filter meridian-web exec playwright install chromium
-make test-e2e    # web: Playwright happy path (creator opens and resolves, a second user trades); boots the stack on a production build
+make test-e2e    # web: Playwright in Chromium (trading and settlement, AI failure states, every screen at four widths, lost connections); boots the stack on a production build
+pnpm --filter meridian-web test:e2e:all   # the same in Firefox and WebKit too, against a running stack (playwright install firefox webkit)
 pnpm --filter meridian-web build
 ```
 
@@ -103,7 +110,9 @@ endpoint + key works too). Without it the AI brief and "Explain this
 range" panels are hidden (the web app asks `GET /api/intel/status`), and
 the chart's event-timeline markers work regardless.
 For a local model that needs more than the default 60 seconds to answer,
-set `LLM_TIMEOUT_S` to a value that fits the machine.
+set `LLM_TIMEOUT_S` to a value that fits the machine (240 at most).
+`uv run python -m app.admin intel-check` (in `services/api`) tests the news,
+Wikipedia and model connections.
 
 The event backbone runs alongside: `make db` brings up Postgres + Kafka
 (single-node KRaft), `make events` runs the outbox→Kafka relay and the
@@ -112,11 +121,14 @@ contract (dual-write avoidance, at-least-once, effectively-once
 application, DLQ policy) is [docs/failure-model.md](docs/failure-model.md).
 
 CI (`.github/workflows/ci.yml`) runs on every push to `main` and on pull
-requests: API ruff + pytest against Postgres, web tsc + Vitest + the
-production build, and a Docker build of the deploy image (no push). The
-Kafka pipeline test skips itself in CI because no broker runs there, and
-the Playwright e2e is a local check (`make test-e2e`), since it needs the
-full compose stack.
+requests: API ruff + pytest against Postgres and Kafka (including the
+migrations, applied to a database with a history), web tsc + Vitest + the
+production build, the Playwright specs in Chromium against the deployed
+profile (`scripts/e2e-stack.sh`: Postgres only), and a Docker build of the
+deploy image, booted and probed by `scripts/image-smoke.sh` (no push). A
+failed run keeps its test results, screenshots, videos and traces for a week.
+The `release gate` check passes only when all of these did, and Render
+deploys `main` only after CI passes (`autoDeployTrigger: checksPass`).
 
 ## Performance
 
@@ -140,6 +152,10 @@ correctness), and the lock→commit ("matching") percentiles on the Grafana
 dashboard confirm engine time is a small slice of the p95. Zero failed
 requests across runs; rate limits (30 orders/min/user) were never lifted
 for these numbers.
+
+These predate the paged market list. Query costs at 1,000 markets and
+150,000 trades, tested limits and hosting constraints are in
+[docs/performance.md](docs/performance.md).
 
 ## Layout
 
@@ -167,8 +183,8 @@ Dockerfile         single-container production image (Next standalone + API)
   to Redis pub/sub, and SSE clients subscribe there
   ([ADR 0009](docs/adr/0009-redis-layer.md)), so Postgres connections no
   longer scale with open tabs and a second API instance's clients see
-  every tick. Without Redis each client falls back to its own LISTEN
-  connection, which is correct for one instance.
+  every tick. Without Redis each process keeps one LISTEN connection and
+  passes ticks to its clients in memory.
 - Events: the same transaction appends to `outbox_events`; the relay
   publishes those rows to Kafka keyed by market_id (per-market total
   order), and consumer groups build candles, live volume, and analytics
@@ -224,13 +240,14 @@ Dockerfile         single-container production image (Next standalone + API)
 - Product surface: Lightweight Charts with range switcher, volume pane,
   and lifecycle markers; a portfolio terminal with live P&L off the
   global SSE stream; ⌘K command palette and keyboard trading
-  (B/S/Y/N/Esc); leaderboard, trader profiles, and a categories index;
+  (B/S/Y/N/Esc, with an off switch in the footer); searches and
+  categories live in the URL; leaderboard, trader profiles, and a categories index;
   tabular prices everywhere with Motion used only where it means
   something (tweened digits on ticks/fills, the fill toast).
 
 ## Production
 
-Deploying: [docs/deploy.md](docs/deploy.md). The primary profile is
+Deploying: [docs/deploy.md](docs/deploy.md). When something breaks: [docs/runbook.md](docs/runbook.md). The primary profile is
 Render + Aiven: one Docker web service runs Next (standalone) + the API
 behind the same origin, with Postgres on Aiven's free plan; `render.yaml`
 is the Blueprint, and the repo also has the image and an

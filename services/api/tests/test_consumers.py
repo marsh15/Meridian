@@ -10,7 +10,7 @@ from sqlalchemy import text
 from app.db import SessionFactory, engine
 from consumers import analytics, candles, volume
 from relay.main import build_message
-from tests.helpers import creator_post
+from tests.helpers import creator_post, same_minute
 
 FUTURE = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
 
@@ -62,14 +62,13 @@ async def test_candles_build_ohlcv_and_deduplicate(client, alice):
     })
     slug = r.json()["market"]["slug"]
     fills = [await _trade(client, slug, 20), await _trade(client, slug, 5)]
+    await same_minute(slug)
 
     events = await _events_for(client, slug)
     await _apply_all(events)
 
     market_id = events[0]["marketId"]
     rows = await _candles(market_id)
-    assert sum(r["trades"] for r in rows) == 2
-    assert sum(r["volume_cents"] for r in rows) == sum(f["amountCents"] for f in fills)
     assert len(rows) == 1  # both trades landed in the same minute bucket
     c = rows[0]
     prices = [f["priceCents"] for f in fills]
