@@ -41,14 +41,6 @@ async def _status(slug: str) -> str:
         )).scalar_one()
 
 
-async def _expire(slug: str) -> None:
-    async with engine.begin() as conn:
-        await conn.execute(
-            text("UPDATE markets SET closes_at = now() - interval '1 hour' WHERE slug = :s"),
-            {"s": slug},
-        )
-
-
 async def test_close_market_transitions_exactly_once(client, alice):
     m = await _create_market(client)
     mid = await _market_id(m["slug"])

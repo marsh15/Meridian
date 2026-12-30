@@ -18,7 +18,7 @@ from app.db import SessionFactory, engine
 from app.market_lifecycle import close_market, settle_market
 from app.routers.stream import _market_snapshot
 from app.security import session_digest
-from tests.helpers import creator_post
+from tests.helpers import creator_post, same_minute
 
 
 @pytest.fixture
@@ -451,6 +451,7 @@ async def test_late_trade_cannot_overwrite_settlement_candle(client, alice):
     await _buy(client, m["slug"], 20)
     res = await creator_post(f"/api/markets/{m['slug']}/resolve", json={"outcome": "yes"})
     assert res.status_code == 200
+    await same_minute(m["slug"])
 
     async with engine.connect() as conn:
         mid = (await conn.execute(
