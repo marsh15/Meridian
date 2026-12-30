@@ -18,7 +18,8 @@ down_revision = "m0017"
 
 def upgrade() -> None:
     # The first ALTER waits for orders in flight, and everyone else waits
-    # behind it: give up after a few seconds instead and run it again.
+    # behind it: give up after a few seconds instead and run it again. (Run
+    # together with m0017, that one's ALTER has already waited, without limit.)
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute("""
         ALTER TABLE markets

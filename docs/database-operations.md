@@ -152,8 +152,8 @@ it, but the new release can't list markets without it.
 
 `m0018` stores each market's volume and number of traders, kept by a trigger
 on `trades`. It holds a lock on `markets` while it adds up existing trades
-(0.15 s for 200,000), and gives up after 5 s if an order is in the way: run it
-again. Older code keeps working against it, apart from one failed request per
+(0.15 s for 200,000). Applied on its own, it gives up after 5 s if an order is
+in the way: run it again. Older code keeps working against it, apart from one failed request per
 process: its cached plan for `SELECT m.*` has to be prepared again, as after any
 new column on `markets`. After deleting, editing or bulk
 loading trades by hand, correct the totals:
@@ -212,8 +212,10 @@ Order:
    deploy starts, use Manual Deploy → Deploy latest commit. The new container starts, logs `waiting for migrations`
    and doesn't serve, so Render keeps the old release running. Now run
    ```sh
-   (cd services/api && uv run alembic upgrade head)
+   (cd services/api && uv run alembic upgrade m0017 && uv run alembic upgrade head)
    ```
+   Two steps, so that `m0018` starts without a lock from the ones before it and
+   its 5 s limit applies.
    Within seconds the new release sees the schema, starts serving and takes
    over. Only then does its lifecycle sweep run, so `m0015` is always in place
    before a refund is paid. In between, for about a minute, signed-in requests
